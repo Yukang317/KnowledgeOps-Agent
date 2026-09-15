@@ -34,7 +34,14 @@ from rag.storage.vector_store import MilvusVectorStore
 from fastapi import UploadFile, File, Form  # 文件上传
 
 # Agent Graph运行入口——P1 的核心：/chat/graph 调这个函数，不再直调 DeepSeek
-from agent.main_graph import run_graph
+from agent.main_graph import run_graph, run_graph_debug
+from agent.state import StateField
+from agent.tools.base import ToolResult
+
+# 阶段 7.3：健康检查 + Trace 指标（供 /api/health、/api/metrics、/monitor 使用）
+from agent.health import get_health_status
+from agent.metrics import get_metrics_summary
+
 
 # ── 环境变量 & OpenAI 客户端 ─────────────────────────────────────────────
 
@@ -277,8 +284,58 @@ async def generate_rag_stream_response(session_id: str, question: str):
         yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
         
 
+def _extract_graph_metadata(final_state: dict) -> dict:
+    """从 Graph 最终 State 提取前端展示用的元数据（意图、规划步骤、RAG 引用）。"""
+    intent = final_state.get(StateField.INTENT, "") or "unknown"
+    plan = final_state.get(StateField.PLAN, []) or []
+    step_results = final_state.get(StateField.STEP_RESULTS, []) or []
+    plan_stop_reason = final_state.get(StateField.PLAN_STOP_REASON, "")
+
+    steps_display: list[dict] = []
+    for i, step in enumerate(plan):
+        status = "pending"
+        if i < len(step_results):
+            sr = step_results[i]
+            if isinstance(sr, dict):
+                status = "done" if sr.get("success") else "failed"
+            else:
+                status = "done" if getattr(sr, "success", False) else "failed"
+        steps_display.append({
+            "step_id": step.get("step_id", i + 1),
+            "description": step.get("description", ""),
+            "tool": step.get("tool"),
+            "status": status,
+        })
+
+    sources: list[dict] = []
+    seen_keys: set[str] = set()
+    for tr in final_state.get(StateField.TOOL_RESULTS, []) or []:
+        if isinstance(tr, ToolResult):
+            artifacts = tr.artifacts or {}
+        elif isinstance(tr, dict):
+            artifacts = tr.get("artifacts") or {}
+        else:
+            continue
+        for src in artifacts.get("sources", []):
+            if not isinstance(src, dict):
+                continue
+            key = src.get("child_id") or src.get("doc_path_name") or ""
+            if key and key in seen_keys:
+                continue
+            if key:
+                seen_keys.add(key)
+            sources.append(src)
+
+    return {
+        "intent": intent,
+        "plan": steps_display,
+        "plan_stop_reason": plan_stop_reason,
+        "sources": sources,
+    }
+
+
 async def generate_graph_stream_response(session_id: str, question: str):
-    """Agent Graph 的 SSE 生成器（P1 简化版：Graph 跑完后一次性推送全文）。
+    """Agent Graph 的 SSE 生成器（P1 简化版：Graph 跑完后一次性推送元数据 + 全文）。
 
     为什么不是真流式？
     - Agent Graph 的 result_synthesis 用的是 model.invoke()（同步、非 stream）
@@ -286,22 +343,43 @@ async def generate_graph_stream_response(session_id: str, question: str):
 
     数据流：
       前端 POST /chat/graph {stream:true}
-        → 本函数 run_in_executor 调 run_graph()
-          → load_context(PG历史+MEMORY.md)
-          → intent_route → [general_chat|use_tool]
-          → result_synthesis(写PG) → memory_update(写MEMORY.md)
-        → SSE 推 {content: 全文, finished:false} + {finished:true}
+        → 本函数 run_in_executor 调 run_graph_debug()
+          → load_context → intent_route → [task|inspire|general_chat|use_tool]
+          → result_synthesis / task_aggregate → memory_update
+        → SSE 推 meta / plan / sources → {content: 全文} → {finished:true}
 
     注意：result_synthesis 已经 save_message 了，这里不要再写 PG。
     """
     try:
-        # Graph.invoke 是阻塞调用（等 LLM 全跑完），放线程池避免卡死 FastAPI 事件循环
         loop = asyncio.get_event_loop()
-        future = loop.run_in_executor(None, run_graph, session_id, question)
-        # 把 fn(arg1, arg2) 扔到线程池里跑，别在主线程上阻塞
-        reply = await future  # 我（async 函数）先休眠，等 future 跑完了把结果给我
+        future = loop.run_in_executor(None, run_graph_debug, session_id, question)
+        final_state = await future
 
-        # 推一条「伪流式」正文事件——格式和普通 /chat SSE 一致，前端不用改解析逻辑
+        reply = final_state.get(StateField.FINAL_RESPONSE, "")
+        meta = _extract_graph_metadata(final_state)
+
+        meta_event = {
+            "type": "meta",
+            "intent": meta["intent"],
+            "plan_stop_reason": meta["plan_stop_reason"],
+        }
+        yield f"data: {json.dumps(meta_event, ensure_ascii=False)}\n\n"
+
+        if meta["plan"]:
+            plan_event = {
+                "type": "plan",
+                "steps": meta["plan"],
+                "plan_stop_reason": meta["plan_stop_reason"],
+            }
+            yield f"data: {json.dumps(plan_event, ensure_ascii=False)}\n\n"
+
+        if meta["sources"]:
+            sources_event = {
+                "type": "sources",
+                "sources": meta["sources"],
+            }
+            yield f"data: {json.dumps(sources_event, ensure_ascii=False)}\n\n"
+
         event = {
             "content": reply,
             "finished": False,
@@ -309,7 +387,6 @@ async def generate_graph_stream_response(session_id: str, question: str):
         }
         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-        # 推结束信号
         final = {
             "content": "",
             "finished": True,
@@ -412,6 +489,33 @@ def update_bm25_after_uploads(chunks_text: list[str], chunk_ids: list[str]) -> N
 def index():
     """GET /：返回聊天前端页面"""
     with open("static/index.html", "r", encoding="utf-8") as f:
+        return f.read()
+
+# 健康检查
+@app.get("/api/health")
+def api_health():
+    """GET /api/health：检查 PG / Milvus / MinIO / LLM / Embedding 五项依赖。
+    
+    返回示例：
+      {"status": "ok", "generated_at": "...", "checks": {...}}
+    status 为 degraded 表示至少一项失败，HTTP 仍 200（方便监控页展示详情）。
+    """
+    return get_health_status()
+
+# 指标聚合
+@app.get("/api/metrics")
+def api_metrics():
+    """GET /api/metrics：从 logs/agent_trace.jsonl 聚合运行指标。
+    
+    返回 overview（总次数、错误率、意图分布、最近运行）
+    """
+    return get_metrics_summary()
+
+# 监控仪表盘
+@app.get("/monitor", response_class=HTMLResponse)
+def monitor_page():
+    """GET /monitor：返回监控仪表盘页面（static/monitor.html）。"""
+    with open("static/monitor.html", "r", encoding="utf-8") as f:
         return f.read()
 
 

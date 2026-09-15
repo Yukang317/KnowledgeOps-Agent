@@ -496,6 +496,142 @@
             flex-shrink: 0;
         }
 
+        /* ═══════════════════════════════════════════════════════════
+           智能体模式徽章 + 任务规划步骤卡片（阶段 7.4）
+           ═══════════════════════════════════════════════════════════ */
+        .agent-meta-row {
+            align-self: flex-start;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 4px;
+        }
+
+        .mode-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+        }
+
+        .mode-badge.mode-task {
+            background: #e8eaf6;
+            color: #3949ab;
+            border: 1px solid #c5cae9;
+        }
+
+        .mode-badge.mode-inspire {
+            background: #f3e5f5;
+            color: #7b1fa2;
+            border: 1px solid #e1bee7;
+        }
+
+        .mode-badge.mode-tool {
+            background: #e8f5e9;
+            color: #2e7d32;
+            border: 1px solid #c8e6c9;
+        }
+
+        .mode-badge.mode-chat {
+            background: #eceff1;
+            color: #546e7a;
+            border: 1px solid #cfd8dc;
+        }
+
+        .message-wrapper.assistant.mode-task .message-bubble {
+            border-left: 3px solid #5c6bc0;
+        }
+
+        .message-wrapper.assistant.mode-inspire .message-bubble {
+            border-left: 3px solid #ab47bc;
+        }
+
+        .message-wrapper.assistant.mode-tool .message-bubble {
+            border-left: 3px solid #66bb6a;
+        }
+
+        .plan-card {
+            align-self: flex-start;
+            max-width: 85%;
+            background: #eef2ff;
+            border: 1px solid #c7d2fe;
+            border-radius: 8px;
+            overflow: hidden;
+            font-size: 13px;
+        }
+
+        .plan-card-header {
+            padding: 8px 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            color: #3730a3;
+            font-weight: 600;
+            background: #e0e7ff;
+        }
+
+        .plan-card-subtitle {
+            font-size: 11px;
+            font-weight: 400;
+            color: #6366f1;
+        }
+
+        .plan-card-body {
+            border-top: 1px solid #c7d2fe;
+        }
+
+        .plan-step-item {
+            padding: 8px 12px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            border-bottom: 1px solid #e0e7ff;
+        }
+
+        .plan-step-item:last-child {
+            border-bottom: none;
+        }
+
+        .plan-step-icon {
+            width: 18px;
+            flex-shrink: 0;
+            text-align: center;
+            font-size: 14px;
+            line-height: 1.4;
+        }
+
+        .plan-step-content {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .plan-step-desc {
+            color: #1e1b4b;
+            line-height: 1.5;
+        }
+
+        .plan-step-tool {
+            margin-top: 2px;
+            font-size: 11px;
+            color: #6366f1;
+        }
+
+        .plan-step-item.status-done .plan-step-desc {
+            color: #334155;
+        }
+
+        .plan-step-item.status-failed .plan-step-desc {
+            color: #b91c1c;
+        }
+
+        .plan-step-item.status-pending .plan-step-desc {
+            color: #64748b;
+        }
+
         /* ============================================================
            输入区
            ============================================================ */
@@ -1457,7 +1593,7 @@
         /**
          * showSourcesCard(sources) — 在消息区插入来源文档卡片
          *
-         * RAG 模式下，收到 sources 类型的 SSE 事件时调用。
+         * RAG 模式或 Agent 工具调用后，收到 sources 类型的 SSE 事件时调用。
          * 卡片插入到助手消息包裹层（wrapper）之前，显示为淡黄色卡片。
          * 默认展开，用户可以点击标题栏折叠。
          *
@@ -1530,6 +1666,114 @@
             messagesDiv.insertBefore(card, insertBeforeEl);
 
             // 自动滚动让卡片可见
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+
+            return card;
+        }
+
+        // ── 阶段 7.4：智能体模式 / 规划步骤展示 ─────────────────────
+
+        const INTENT_META = {
+            task: { icon: "🎯", label: "任务规划", className: "mode-task" },
+            inspire: { icon: "💡", label: "灵感发散", className: "mode-inspire" },
+            use_tool: { icon: "🔧", label: "工具调用", className: "mode-tool" },
+            general_chat: { icon: "💬", label: "普通对话", className: "mode-chat" },
+            unclear: { icon: "💬", label: "普通对话", className: "mode-chat" },
+            unknown: { icon: "🧠", label: "智能体", className: "mode-chat" },
+        };
+
+        const PLAN_STOP_LABELS = {
+            completed: "已完成",
+            max_steps: "达到步数上限",
+            step_failed: "步骤失败",
+            replan_stop: "重规划终止",
+            unknown: "未知",
+        };
+
+        const PLAN_STEP_ICONS = {
+            done: "✅",
+            failed: "❌",
+            pending: "○",
+            running: "⏳",
+        };
+
+        /**
+         * applyAgentMode(wrapper, intent) — 给助手消息加模式徽章和气泡样式
+         */
+        function applyAgentMode(wrapper, intent) {
+            const meta = INTENT_META[intent] || INTENT_META.unknown;
+            wrapper.classList.add(meta.className);
+
+            const badgeRow = document.createElement("div");
+            badgeRow.className = "agent-meta-row";
+
+            const badge = document.createElement("span");
+            badge.className = "mode-badge " + meta.className;
+            badge.textContent = meta.icon + " " + meta.label;
+
+            badgeRow.appendChild(badge);
+            messagesDiv.insertBefore(badgeRow, wrapper);
+        }
+
+        /**
+         * showPlanCard(steps, planStopReason, insertBeforeEl) — 任务规划步骤卡片
+         */
+        function showPlanCard(steps, planStopReason, insertBeforeEl) {
+            if (!steps || steps.length === 0) return null;
+
+            const card = document.createElement("div");
+            card.className = "plan-card";
+
+            const header = document.createElement("div");
+            header.className = "plan-card-header";
+
+            const title = document.createElement("span");
+            title.textContent = "📋 规划步骤（" + steps.length + " 步）";
+
+            const subtitle = document.createElement("span");
+            subtitle.className = "plan-card-subtitle";
+            const reasonLabel = PLAN_STOP_LABELS[planStopReason] || planStopReason || "";
+            subtitle.textContent = reasonLabel ? "状态：" + reasonLabel : "";
+
+            header.appendChild(title);
+            header.appendChild(subtitle);
+
+            const body = document.createElement("div");
+            body.className = "plan-card-body";
+
+            steps.forEach(function(step) {
+                const item = document.createElement("div");
+                const status = step.status || "pending";
+                item.className = "plan-step-item status-" + status;
+
+                const icon = document.createElement("span");
+                icon.className = "plan-step-icon";
+                icon.textContent = PLAN_STEP_ICONS[status] || PLAN_STEP_ICONS.pending;
+
+                const content = document.createElement("div");
+                content.className = "plan-step-content";
+
+                const desc = document.createElement("div");
+                desc.className = "plan-step-desc";
+                desc.textContent = (step.step_id || "?") + ". " + (step.description || "未命名步骤");
+
+                content.appendChild(desc);
+
+                if (step.tool) {
+                    const toolDiv = document.createElement("div");
+                    toolDiv.className = "plan-step-tool";
+                    toolDiv.textContent = "工具：" + step.tool;
+                    content.appendChild(toolDiv);
+                }
+
+                item.appendChild(icon);
+                item.appendChild(content);
+                body.appendChild(item);
+            });
+
+            card.appendChild(header);
+            card.appendChild(body);
+            messagesDiv.insertBefore(card, insertBeforeEl);
             messagesDiv.scrollTop = messagesDiv.scrollHeight;
 
             return card;
@@ -1632,6 +1876,9 @@
                 let buffer = "";        // 缓冲区：存放跨 chunk 的不完整行
                 let accumulated = "";   // 累积的完整回复文本（用于显示）
                 let sourcesShown = false;  // 🆕 标记来源卡片是否已显示（避免重复）
+                let agentMetaShown = false;  // 智能体模式徽章是否已显示
+                let planShown = false;       // 规划步骤卡片是否已显示
+                const isAgentPath = endpoint === "/chat/graph";
 
                 while (true) {
                     const { done, value } = await reader.read();
@@ -1655,11 +1902,23 @@
                             // ═══════════════════════════════════════════════
 
                             if (data.type === "sources") {
-                                // ── RAG 格式：来源文档事件 ──
+                                // ── RAG / Agent 格式：来源文档事件 ──
                                 // 在助手气泡前插入来源卡片（只插一次）
                                 if (!sourcesShown && data.sources && data.sources.length > 0) {
                                     showSourcesCard(data.sources, wrapper);
                                     sourcesShown = true;
+                                }
+                            } else if (data.type === "meta" && isAgentPath) {
+                                // ── Agent 格式：意图 / 模式 ──
+                                if (!agentMetaShown && data.intent) {
+                                    applyAgentMode(wrapper, data.intent);
+                                    agentMetaShown = true;
+                                }
+                            } else if (data.type === "plan" && isAgentPath) {
+                                // ── Agent 格式：任务规划步骤 ──
+                                if (!planShown && data.steps && data.steps.length > 0) {
+                                    showPlanCard(data.steps, data.plan_stop_reason, wrapper);
+                                    planShown = true;
                                 }
                             } else if (data.type === "delta") {
                                 // ── RAG 格式：LLM 逐 token 输出 ──
