@@ -324,3 +324,66 @@ def trace_inspire_converge(
     #   "latency_ms": 100
     # }
     # }
+
+
+# ── 任务规划扩展（阶段 7.1）──────────────────────────────────────
+
+def trace_plan_created(
+    trace_id: str,
+    session_id: str,
+    *,
+    step_count: int,
+    steps_preview: list[str],
+    latency_ms: int,
+) -> None:
+    """任务规划：记录 LLM 生成的步骤列表摘要。"""
+    log_event(
+        trace_id,
+        session_id,
+        "plan_created",
+        step_count=step_count,
+        steps_preview=steps_preview,
+        latency_ms=latency_ms,
+    )
+
+
+def trace_plan_step_execute(
+    trace_id: str,
+    session_id: str,
+    *,
+    step_id: int,
+    tool: str,
+    success: bool,
+    latency_ms: int,
+    error: str = "",
+) -> None:
+    """任务规划：记录单步执行结果。"""
+    log_event(
+        trace_id,
+        session_id,
+        "plan_step_execute",
+        step_id=step_id,
+        tool=tool,
+        success=success,
+        latency_ms=latency_ms,
+        error=error,
+    )
+
+
+def trace_plan_aggregate(
+    trace_id: str,
+    session_id: str,
+    *,
+    plan_stop_reason: str,
+    steps_completed: int,
+    latency_ms: int,
+) -> None:
+    """任务规划：记录汇总交付结果。"""
+    log_event(
+        trace_id,
+        session_id,
+        "plan_aggregate",
+        plan_stop_reason=plan_stop_reason,
+        steps_completed=steps_completed,
+        latency_ms=latency_ms,
+    )

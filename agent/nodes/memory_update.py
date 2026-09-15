@@ -19,6 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from agent.state import MainState, StateField
+from agent.context_budget import trim_to_char_budget   # 阶段 7.2：LLM 摘要失败时的硬裁剪兜底
 
 # ── 常量 ──────────────────────────────────────────────────────
 
@@ -46,6 +47,24 @@ EXTRACT_USER_TEMPLATE = """## 本轮对话
 用户：{user_input}
 助手：{assistant_reply}
 请输出 JSON 数组（无新信息则 []）："""
+
+
+# 记忆摘要器的提示词（阶段 7.2：MEMORY.md 超限时 LLM 重写，而非砍尾巴）
+SUMMARIZE_SYSTEM_PROMPT = """你是用户画像整理器，负责把过长的 MEMORY.md 压缩成精炼版本。
+## 输出规则
+1. 只输出 Markdown 正文，不要任何解释或代码块包裹
+2. 必须保留四个 section 标题（## 当前焦点 / ## 沟通偏好 / ## 状态/背景 / ## 待探索）
+3. 每个 section 下用 bullet（- 开头）列出关键事实，合并近义条目，删除过时或一次性闲聊
+4. 总长度控制在 {max_chars} 字符以内（含标题和换行）
+5. 优先保留：用户目标、沟通偏好、健康/背景、当前在做的事
+"""
+
+SUMMARIZE_USER_TEMPLATE = """以下 MEMORY.md 已超长，请压缩重写：
+
+{memory_content}
+
+请直接输出压缩后的 MEMORY.md："""
+
 
 
 
@@ -221,7 +240,7 @@ def extract_memory_patch(
     return parse_patch_json(raw_patches)
 
 
-def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]]) -> str:
+def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]], model: BaseChatModel | None = None) -> str:
     """将补丁合并进 MEMORY.md 文本。
 
     按 section 字段定位已有段落并追加/更新条目；
@@ -231,6 +250,7 @@ def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]]) 
     Args:
         current_memory: 当前 MEMORY.md 全文
         patches: extract_memory_patch 产出的补丁列表
+        model: 可选 LLM，合并后超限时传给 truncate_memory 做摘要
 
     Returns:
         合并后的 MEMORY.md 全文
@@ -316,40 +336,77 @@ def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]]) 
     merged = "\n".join(lines).strip() + "\n"
 
     # 合并后控制 MEMORY.md 长度，避免每轮对话都把上下文撑大
-    return truncate_memory(merged)
+    return truncate_memory(merged, model=model)
 
 
 
+def summarize_memory_with_llm(content: str, model: BaseChatModel, max_chars: int = MAX_MEMORY_CHARS) -> str:
+    """调用 LLM 把超长 MEMORY.md 压缩重写。
 
-
-def truncate_memory(content: str, max_chars: int = MAX_MEMORY_CHARS) -> str:
-    """超限时裁剪 MEMORY.md，优先保留靠前的核心段落。
-
-    阶段 6.2 用最简策略：截断到 max_chars 并加省略提示。
-    后续可升级为按 section 优先级淘汰旧条目。
+    merge_patch_into_memory 合并后若仍超 MAX_MEMORY_CHARS，
+    由本函数做语义级压缩（合并近义 bullet、删冗余），
+    比阶段 6.2 的「砍尾巴」保留更多有效信息。
 
     Args:
-        content: 待裁剪的 MEMORY.md 全文
-        max_chars: 字符上限，默认 MAX_MEMORY_CHARS
+        content: 合并后超长的 MEMORY.md 全文
+        model: LangChain ChatModel 实例（与 extract 共用 get_llm()）
+        max_chars: 目标字符上限
 
     Returns:
-        裁剪后的文本
+        压缩后的 MEMORY.md；LLM 失败或仍超长时由 truncate_memory 兜底
+
     """
-    # TODO(human): 未超限原样返回；超限则截断并追加省略说明
+    # 构造 prompt：把 max_chars 注入 system，把原文注入 user
+    system_prompt = SUMMARIZE_SYSTEM_PROMPT.format(max_chars=max_chars)
+    user_prompt = SUMMARIZE_USER_TEMPLATE.format(memory_content=content.strip())
+
+    messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+    
+    try:
+        # 调 LLM 生成压缩版
+        response = model.invoke(messages)
+        raw = response.content if isinstance(response.content, str) else str(response.content)
+        summarized = raw.strip()
+    except Exception:
+        # API 超时、网络错误等：返回空串，让 truncate_memory 走硬裁剪
+        return ""
+
+    # LLM 偶尔仍会超长，或返回空串 → 硬裁剪兜底
+    if not summarized or len(summarized) > max_chars:
+        return trim_to_char_budget(summarized or content, max_chars, suffix="\n\n...（记忆已压缩截断）")
+
+    # 保持与 write_memory_file 一致的末尾换行
+    return summarized + "\n"
+
+
+def truncate_memory(content: str, max_chars: int = MAX_MEMORY_CHARS, model: BaseChatModel | None = None) -> str:
+    """控制 MEMORY.md 体积：未超限原样返回；超限优先 LLM 摘要，失败则硬裁剪。
+
+    阶段 7.2 升级：有 model 时走 summarize_memory_with_llm；
+    无 model 或 LLM 失败时，用 context_budget.trim_to_char_budget 兜底。
+
+    Args:
+        content: 待处理的 MEMORY.md 全文
+        max_chars: 字符上限，默认 MAX_MEMORY_CHARS（2000）
+        model: 可选 LLM；memory_update 节点会传入 get_llm()
+
+    Returns:
+        处理后的文本（末尾带换行）
+    """
     # 未超限：原样返回（注意末尾换行一致）
     text = content.strip()
+
     if len(text) <= max_chars:
         return text + "\n"
 
-    # 超限：截断，并留一点空间给省略提示
-    suffix = "\n\n...（记忆已截断，较早内容已省略）"
-    # 保证「正文 + suffix」不超过 max_chars
-    cut_len = max_chars - len(suffix)
-    if cut_len < 0:
-        cut_len = 0
+    # 超限 + 有 model：尝试 LLM 语义压缩
+    if model is not None:
+        summarized = summarize_memory_with_llm(text, model, max_chars)
+        if summarized and len(summarized.strip()) <= max_chars + 1:
+            return summarized
 
-    truncated = text[:cut_len].rstrip() + suffix
-    return truncated + "\n"
+    # 兜底：硬裁剪（与 context_budget 统一后缀风格）
+    return trim_to_char_budget(text, max_chars, suffix="\n\n...（记忆已截断，较早内容已省略）")
     
 
 
@@ -422,6 +479,6 @@ def memory_update(state: MainState, model: BaseChatModel) -> dict:
         }
 
     # 6. 全自动模式：合并 -> 写盘，返回更新后的记忆
-    merged = merge_patch_into_memory(memory_context, patches)
+    merged = merge_patch_into_memory(memory_context, patches, model=model)
     write_memory_file(content=merged)
     return {StateField.MEMORY_CONTEXT: merged}

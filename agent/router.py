@@ -45,7 +45,7 @@ ROUTER_SYSTEM_PROMPT = """你是一个意图路由器，负责分析用户输入
 ## 可用工具
 {available_tools}
 
-## 路由规则（四选一）
+## 路由规则（五选一）
 
 1. **general_chat**：用户在闲聊、打招呼、问简单的常识性问题、或进行日常对话
    → 不需要工具，系统直接回复
@@ -67,15 +67,25 @@ ROUTER_SYSTEM_PROMPT = """你是一个意图路由器，负责分析用户输入
 4. **unclear**：用户意图模糊，无法判断意图
    → 返回 unclear，让系统反问用户
 
+5. **task**：用户要求完成一个需要多步才能交付的复杂任务，而非单次搜索或闲聊
+   → target_tool 固定为 null （规划子图自行选工具）
+   → 例如：
+   - 「帮我规划下周的 LangGraph 学习计划」
+   - 「分步骤调研 CrewAI 和 LangGraph 的区别，先查我知识库再搜外网」
+   - 「帮我制定一个 3 天的 RAG 复习计划」
+
 ## 判断优先级
 - 区分 use_tool 和 inspire 的关键：用户是在**找答案**（use_tool）还是在**找思路**（inspire）？
 - 「X 是什么」「X 多少钱」「X 的最新进展」→ use_tool
 - 「X 有什么启发」「从 Y 角度怎么看 X」「给我一些跨领域的思路」→ inspire
 - 不确定时，倾向 general_chat（让系统自然对话）而非强行分类
+- 「帮我规划/制定/分步骤」+ 明确交付物 → task
+- 区分 task 和 use_tool：单次事实查询 → use_tool；需要多步编排 → task
+- 区分 task 和 inspire：要可执行计划/报告 → task；要跨界思路 → inspire
 
 ## 输出格式
 严格按 JSON 格式输出，不要输出其他内容：
-{{"intent": "general_chat|use_tool|inspire|unclear", "target_tool": "工具名或null", "reason": "简短理由"}}
+{{"intent": "general_chat|use_tool|inspire|unclear|task", "target_tool": "工具名或null", "reason": "简短理由"}}
 """
 
 
@@ -142,6 +152,9 @@ def get_route_key(intent: str, target_tool: Optional[str]) -> str:
 
     用于主图构建时 conditional_edges 的 path_map 参数。
     """
+    if intent == "task":
+        return "task"
+
     if intent == "inspire":
         return "inspire"
     elif intent == "use_tool" and target_tool:

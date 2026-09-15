@@ -28,4 +28,5 @@ dependencies = [
     "rank-bm25>=0.2.2",              # ← 新增
     "sentence-transformers>=3.0.0",  # ← 新增
     "uvicorn>=0.48.0",
+    "rapidfuzz>=3.14.5",
 ]

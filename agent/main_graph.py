@@ -43,6 +43,12 @@ from agent.trace import (
 from agent.inspire_diverge import inspire_diverge
 from agent.inspire_converge import inspire_converge
 
+# 阶段 7.1 新增
+from agent.task_planner import task_planner
+from agent.task_step_executor import task_step_executor
+from agent.task_replan import task_replan, get_replan_route_key
+from agent.task_aggregate import task_aggregate
+
 
 # ── 循环预算默认值 ────────────────────────────────────────────
 
@@ -365,6 +371,25 @@ def build_graph() -> CompiledStateGraph:
     """适配层：把 LangGraph 节点转成 inspire_converge 的调用格式。"""
     return inspire_converge(state, get_llm())
 
+  def task_planner_node(state: MainState) -> dict:
+    """适配层：把 LangGraph 节点转成 task_planner 的调用格式。"""
+    return task_planner(state, get_llm())
+
+  def task_step_executor_node(state: MainState) -> dict:
+    """适配层：task_step_executor 不调 LLM，只执行工具。"""
+    return task_step_executor(state)
+
+  def task_replan_node(state: MainState) -> dict:
+    """适配层：把 LangGraph 节点转成 task_replan 的调用格式。"""
+    return task_replan(state)
+
+  def task_aggregate_node(state: MainState) -> dict:
+    """适配层：把 LangGraph 节点转成 task_aggregate 的调用格式。"""
+    return task_aggregate(state, get_llm())
+
+  def load_context_node(state: MainState) -> dict:
+    """适配层：给 load_context 注入 model（历史摘要需要 LLM）。"""
+    return load_context(state, get_llm())
   '''
   LangGraph 注册节点时，只认这种函数：
   def 某个节点(state: MainState) -> dict:
@@ -372,13 +397,17 @@ def build_graph() -> CompiledStateGraph:
   '''
 
   # 3. 注册节点
-  graph.add_node("load_context", load_context)
+  graph.add_node("load_context", load_context_node)
   graph.add_node("intent_route", intent_node)
   graph.add_node("tool_execute", tool_execute)
   graph.add_node("result_synthesis", result_synthesis_node)
   graph.add_node("memory_update", memory_update_node)
   graph.add_node("inspire_diverge", inspire_diverge_node)
   graph.add_node("inspire_converge", inspire_converge_node)
+  graph.add_node("task_planner", task_planner_node)
+  graph.add_node("task_step_executor", task_step_executor_node)
+  graph.add_node("task_replan", task_replan_node)
+  graph.add_node("task_aggregate", task_aggregate_node)
 
   # 4. 连接边
   graph.add_edge(START, "load_context")             # 固定边：起点→加载上下文
@@ -394,12 +423,26 @@ def build_graph() -> CompiledStateGraph:
     ),
     {
       "use_tool": "tool_execute",         # 事实查询：单工具调用 → 基于结果回答
-      "inspire": "inspire_diverge",          # 灵感发散：P1 暂走工具调用（P2 升级为发散-收敛管线）
+      "inspire": "inspire_diverge",       # 灵感发散：P1 暂走工具调用（P2 升级为发散-收敛管线）
       "general_chat": "result_synthesis", # 普通闲聊：直接 LLM 回复
+      "task": "task_planner",             # 任务规划：任务规划
     },
   )
+
+  graph.add_edge("task_planner", "task_step_executor") # 固定边：任务规划→任务执行
+  graph.add_edge("task_step_executor", "task_replan") # 固定边：任务执行→任务重规划
+  graph.add_conditional_edges(
+    "task_replan",
+    get_replan_route_key,     # 路由函数拿返回值
+    {
+      "continue": "task_step_executor",
+      "aggregate": "task_aggregate",
+    }
+  )
+
   graph.add_edge("tool_execute", "result_synthesis") # 固定边：工具→合成
   graph.add_edge("inspire_diverge", "inspire_converge") # 固定边：发散→收敛
+  graph.add_edge("task_aggregate", "memory_update") # 固定边：任务聚合→记忆更新
   graph.add_edge("inspire_converge", "memory_update") # 固定边：收敛→记忆更新
   graph.add_edge("result_synthesis", "memory_update") # 固定边：合成→记忆更新
   graph.add_edge("memory_update", END) # 固定边：记忆更新→终点

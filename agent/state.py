@@ -61,6 +61,13 @@ class StateField:
     INSPIRE_QUERIES: str = "inspire_queries"
     INSPIRE_EVIDENCE: str = "inspire_evidence"  # 并行搜索收集的 ToolResult 列表
 
+    # 任务规划（阶段 7.1）
+    PLAN: str = "plan"    
+    CURRENT_STEP: str = "current_step"
+    STEP_RESULTS: str = "step_results"
+    PLAN_STOP_REASON: str = "plan_stop_reason"
+    MAX_PLAN_STEPS: str = "max_plan_steps"
+
 
 ###############################################################################
 # MainState — LangGraph 主状态 TypedDict
@@ -116,3 +123,9 @@ class MainState(TypedDict):
     inspire_queries: NotRequired[list[str]]  # 发散阶段生成的查询列表
     inspire_evidence: NotRequired[list]      # 告诉检查器只是个列表，给人看的是：list[ToolResult], TypedDict 不做泛型
 
+    # 任务规划（阶段 7.1）
+    plan: NotRequired[list[dict]]            # 步骤列表 [{"step_id", "description", "tool", "input"}]
+    current_step: NotRequired[int]           # 当前执行到第几步（0-indexed）
+    step_results: NotRequired[list[dict]]    # 每步执行结果 [{"step_id", "success", "sata", "error" }]
+    plan_stop_reason: NotRequired[str]       # 停止原因：completed / max_steps / step_failed / replan_stop
+    max_plan_steps: NotRequired[int]         # 最大步骤数
