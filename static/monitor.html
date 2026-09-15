@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>系统监控 — 个人 AI 助理</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f0f2f5;
+            color: #2c3e50;
+            min-height: 100vh;
+        }
+
+        .header {
+            background: #2c3e50;
+            color: #ecf0f1;
+            padding: 16px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header h1 { font-size: 18px; font-weight: 600; }
+
+        .header a {
+            color: #3498db;
+            text-decoration: none;
+            font-size: 14px;
+        }
+
+        .header a:hover { text-decoration: underline; }
+
+        .toolbar {
+            padding: 12px 24px;
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            background: #fff;
+            border-bottom: 1px solid #e0e0e0;
+        }
+
+        .btn {
+            padding: 6px 14px;
+            border: none;
+            border-radius: 6px;
+            background: #3498db;
+            color: #fff;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .btn:hover { background: #2980b9; }
+
+        .meta { font-size: 12px; color: #7f8c8d; }
+
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 20px 24px 40px;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .badge-ok { background: #d4edda; color: #155724; }
+        .badge-degraded { background: #fff3cd; color: #856404; }
+        .badge-fail { background: #f8d7da; color: #721c24; }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 14px;
+            margin-bottom: 20px;
+        }
+
+        .card {
+            background: #fff;
+            border-radius: 8px;
+            padding: 16px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+        }
+
+        .card h2 {
+            font-size: 13px;
+            color: #7f8c8d;
+            margin-bottom: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .card .value {
+            font-size: 28px;
+            font-weight: 700;
+            color: #2c3e50;
+        }
+
+        .card .sub { font-size: 12px; color: #95a5a6; margin-top: 4px; }
+
+        .section-title {
+            font-size: 15px;
+            font-weight: 600;
+            margin: 24px 0 12px;
+            padding-bottom: 6px;
+            border-bottom: 2px solid #3498db;
+        }
+
+        .check-list { display: flex; flex-direction: column; gap: 8px; }
+
+        .check-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            background: #fff;
+            padding: 12px 16px;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+        }
+
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+
+        .dot-ok { background: #27ae60; }
+        .dot-fail { background: #e74c3c; }
+
+        .check-name { font-weight: 600; min-width: 100px; }
+        .check-msg { flex: 1; font-size: 13px; color: #555; word-break: break-all; }
+        .check-latency { font-size: 12px; color: #95a5a6; white-space: nowrap; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #fff;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+            font-size: 13px;
+        }
+
+        th, td {
+            padding: 10px 12px;
+            text-align: left;
+            border-bottom: 1px solid #eee;
+        }
+
+        th { background: #f8f9fa; font-weight: 600; color: #555; }
+
+        tr:last-child td { border-bottom: none; }
+
+        .intent-bar {
+            display: flex;
+            height: 8px;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 8px;
+        }
+
+        .intent-seg { height: 100%; }
+
+        .error-text { color: #e74c3c; font-size: 12px; }
+
+        #loading { text-align: center; padding: 40px; color: #95a5a6; }
+        #error-banner {
+            display: none;
+            background: #f8d7da;
+            color: #721c24;
+            padding: 12px 24px;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>系统监控</h1>
+        <a href="/">← 返回聊天</a>
+    </div>
+
+    <div id="error-banner"></div>
+
+    <div class="toolbar">
+        <button class="btn" onclick="refreshAll()">刷新</button>
+        <span class="meta" id="last-refresh">加载中…</span>
+        <span id="overall-badge"></span>
+    </div>
+
+    <div class="container" id="main">
+        <div id="loading">正在加载监控数据…</div>
+    </div>
+
+    <script>
+        const INTENT_COLORS = {
+            general_chat: '#3498db',
+            use_tool: '#9b59b6',
+            task: '#e67e22',
+            inspire: '#1abc9c',
+            unknown: '#95a5a6',
+        };
+
+        async function fetchJson(url) {
+            const resp = await fetch(url);
+            if (!resp.ok) throw new Error(`${url} → HTTP ${resp.status}`);
+            return resp.json();
+        }
+
+        function fmtTime(iso) {
+            if (!iso) return '—';
+            try {
+                return new Date(iso).toLocaleString('zh-CN');
+            } catch { return iso; }
+        }
+
+        function pct(n) {
+            if (n == null || isNaN(n)) return '—';
+            return (n * 100).toFixed(1) + '%';
+        }
+
+        function renderHealth(health) {
+            const checks = health.checks || {};
+            return Object.entries(checks).map(([name, c]) => `
+                <div class="check-item">
+                    <span class="dot ${c.ok ? 'dot-ok' : 'dot-fail'}"></span>
+                    <span class="check-name">${name}</span>
+                    <span class="check-msg">${c.message || ''}</span>
+                    <span class="check-latency">${c.latency_ms ?? '—'} ms</span>
+                </div>
+            `).join('');
+        }
+
+        function renderIntentBar(dist) {
+            const total = Object.values(dist).reduce((a, b) => a + b, 0) || 1;
+            const segs = Object.entries(dist).map(([k, v]) => {
+                const w = (v / total * 100).toFixed(1);
+                const color = INTENT_COLORS[k] || '#bdc3c7';
+                return `<div class="intent-seg" style="width:${w}%;background:${color}" title="${k}: ${v}"></div>`;
+            }).join('');
+            const legend = Object.entries(dist).map(([k, v]) =>
+                `<span style="margin-right:12px;font-size:12px"><span style="color:${INTENT_COLORS[k]||'#999'}">■</span> ${k} (${v})</span>`
+            ).join('');
+            return `<div class="intent-bar">${segs}</div><div style="margin-top:8px">${legend}</div>`;
+        }
+
+        function renderRecentRuns(runs) {
+            if (!runs || !runs.length) return '<p style="color:#95a5a6;font-size:13px">暂无运行记录</p>';
+            const rows = runs.map(r => `
+                <tr>
+                    <td>${fmtTime(r.timestamp)}</td>
+                    <td>${r.intent || '—'}</td>
+                    <td>${r.target_tool || '—'}</td>
+                    <td>${r.latency_ms ?? '—'} ms</td>
+                    <td>${r.error ? `<span class="error-text">${r.error.slice(0, 60)}</span>` : '✓'}</td>
+                    <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(r.question_preview||'').replace(/"/g,'')}">${r.question_preview || '—'}</td>
+                </tr>
+            `).join('');
+            return `<table>
+                <thead><tr><th>时间</th><th>意图</th><th>工具</th><th>耗时</th><th>状态</th><th>问题</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table>`;
+        }
+
+        function render(metrics, health) {
+            const ov = metrics.overview || {};
+            const pl = metrics.planning || {};
+            const allOk = health.status === 'ok';
+
+            document.getElementById('overall-badge').innerHTML =
+                `<span class="badge ${allOk ? 'badge-ok' : 'badge-degraded'}">${allOk ? '系统正常' : '部分降级'}</span>`;
+
+            document.getElementById('main').innerHTML = `
+                <div class="grid">
+                    <div class="card"><h2>总运行次数</h2><div class="value">${ov.total_runs ?? 0}</div></div>
+                    <div class="card"><h2>错误率</h2><div class="value">${pct(ov.error_rate)}</div><div class="sub">${ov.error_count ?? 0} 次失败</div></div>
+                    <div class="card"><h2>平均延迟</h2><div class="value">${ov.avg_latency_ms ?? 0}</div><div class="sub">毫秒 / 次 Graph</div></div>
+                    <div class="card"><h2>Planning 成功率</h2><div class="value">${pct(pl.success_rate)}</div><div class="sub">平均 ${pl.avg_steps ?? 0} 步 · ${pl.avg_step_latency_ms ?? 0} ms/步</div></div>
+                </div>
+
+                <div class="section-title">依赖健康</div>
+                <div class="check-list">${renderHealth(health)}</div>
+
+                <div class="section-title">意图分布</div>
+                <div class="card">${renderIntentBar(ov.intent_distribution || {})}</div>
+
+                <div class="section-title">最近运行</div>
+                ${renderRecentRuns(ov.recent_runs)}
+
+                <div class="section-title" style="margin-top:24px;font-size:12px;color:#95a5a6;border:none">
+                    trace: ${metrics.trace_log || ''} · ${metrics.event_count ?? 0} 条事件
+                </div>
+            `;
+        }
+
+        async function refreshAll() {
+            const banner = document.getElementById('error-banner');
+            banner.style.display = 'none';
+            try {
+                const [health, metrics] = await Promise.all([
+                    fetchJson('/api/health'),
+                    fetchJson('/api/metrics'),
+                ]);
+                render(metrics, health);
+                document.getElementById('last-refresh').textContent =
+                    '更新于 ' + fmtTime(health.generated_at || metrics.generated_at);
+            } catch (e) {
+                banner.style.display = 'block';
+                banner.textContent = '加载失败：' + e.message + '（请确认 app.py 已添加 /api/health 和 /api/metrics 路由）';
+                document.getElementById('main').innerHTML =
+                    '<p style="color:#e74c3c;padding:20px">无法获取数据，请先完成 app.py 路由接线后刷新。</p>';
+            }
+        }
+
+        refreshAll();
+        setInterval(refreshAll, 30000);
+    </script>
+</body>
+</html>

@@ -1,0 +1,293 @@
+"""
+agent/health.py — 依赖健康检查（阶段 7.3）
+
+逐项探测 Agent / RAG 依赖的外部服务，供 GET /api/health 和监控页使用。
+postgresql、milvus、minio、llm、embedding
+
+数据流：
+  Config(.env) 读连接参数
+    → health.py 对各依赖做轻量检查（SELECT 1 / list_collections / bucket_exists 等）
+      → app.py GET /api/health
+        → static/monitor.html 展示绿/红状态
+
+设计原则：
+  - 每个 check_* 函数独立、不抛异常，统一返回 {"ok": bool, "latency_ms": int, "message": str}
+  - 不触发 RAG 懒加载（不 new RagService / EmbeddingService 本地模型），避免 health 接口拖慢 10s+
+  - 全部失败时 status="degraded"，任一失败也是 degraded（不是 503，方便监控页仍展示部分信息）
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+import psycopg2 # Python PostgreSQL 2.0
+from minio import Minio
+from openai import OpenAI
+from pymilvus import MilvusClient
+
+from rag.config import Config
+
+
+def _elapsed_ms(t0: float) -> int:
+    """把 monotonic 起点转成毫秒耗时。"""
+    return int((time.monotonic() - t0) * 1000)
+
+def _result(ok: bool, latency_ms: int, message: str, **extra: Any) -> dict[str, Any]:
+    """构造单条检查结果的标准 dict。"""
+    out: dict[str, Any] = {"ok": ok, "latency_ms": latency_ms, "message": message}
+    out.update(extra)
+    return out
+
+
+# ── 单项检查 ──────────────────────────────────────────────────
+
+def check_postgresql() -> dict[str, Any]:
+    """PostgreSQL 探活：建立连接并执行 SELECT 1。
+    
+    复用 db.py 同款连接参数（Config.PG_*），不 import db 避免循环依赖。
+    """
+    # 记录开始时间，用来算耗时
+    t0 = time.monotonic()
+    try:
+        # 第一步：建立 TCP 连接到 PG，并完成密码认证
+        conn = psycopg2.connect(
+            host=Config.PG_HOST,
+            port=Config.PG_PORT,
+            dbname=Config.PG_DATABASE,
+            user=Config.PG_USER,
+            password=Config.PG_PASSWORD,
+            connect_timeout=3,      # 3 秒超时，不无限等
+        )
+        try:
+            # 第二步：创建游标（cursor），相当于数据库里的"操作手柄"
+            # with 语句保证游标用完自动关闭，不怕异常
+            with conn.cursor() as cur:
+                # 第三步：执行最轻量的查询 — "SELECT 1"
+                cur.execute("SELECT 1")
+                # fetchone() 取出结果（就是数字 1）
+                cur.fetchone()
+        finally:
+            # 关闭连接
+            conn.close()
+        return _result(
+            True,
+            _elapsed_ms(t0),
+            f"{Config.PG_HOST}:{Config.PG_PORT}/{Config.PG_DATABASE}",
+        )
+    except Exception as e:
+        # 出错 返回 ok=false
+        return _result(False, _elapsed_ms(t0), str(e))
+
+def check_milvus() -> dict[str, Any]:
+    """检查 Milvus 向量数据库是否活着。
+    
+    做法：HTTP 连接 → 调用 list_collections() → 看能返回什么。
+    不创建 Collection、不做搜索（太重量级），只验证"连得上、能响应请求"。
+    
+    Milvus 是存文本向量的（BGE 模型把文本转成 1024 维向量），
+    语义搜索时把用户问题也转成向量，在 Milvus 里找最近的文档。
+    """
+    t0 = time.monotonic()
+    try:
+        # Milvus 的连接地址：http://host:port
+        uri = f"http://{Config.MILVUS_HOST}:{Config.MILVUS_PORT}"
+        # MilvusClient 通过 HTTP 协议连 Milvus（不是 gRPC，更简单）
+        # db_name：Milvus 里的"数据库"概念，类似 PG 的 database
+        client = MilvusClient(uri=uri, db_name=Config.MILVUS_DB_NAME)
+        # list_collections() 列出所有 Collection
+        # Collection ≈ 数据库里的"表"，每个 Collection 存一组向量
+        # 这个操作很轻量，不涉及搜索，适合健康检查
+        collections = client.list_collections()
+        return _result(
+            True,
+            _elapsed_ms(t0), 
+            # 消息里带上 URI、库名、Collection 数量，方便运维一眼看到状态
+            f"{uri} db={Config.MILVUS_DB_NAME} collections={len(collections)}",
+            # 把 collection 名字列表也返回，监控页可以展示有哪些集合
+            collections=collections,
+        )
+    except Exception as e:
+        return _result(False, _elapsed_ms(t0), str(e))
+
+def check_minio() -> dict[str, Any]:
+    """检查 Minio 对象存储是否活着。
+    
+    做法：连上 MinIO → 检查配置的 bucket（桶）是否存在。
+    如果 bucket 不存在，服务还在但状态标 degraded（桶可能还没建），不算彻底失败。
+    
+    MinIO 在这个项目里的角色：存用户上传的原始文件（PDF 文档、图片等）。
+    RAG 服务从 MinIO 取文件 → 解析文本 → 分块 → 向量化 → 存入 Milvus。
+    """
+    t0 = time.monotonic()
+    try:
+        # 创建 MinIO 客户端
+        # endpoint 格式通常为 "host:port"
+        # secure=False 表示用 HTTP 而非 HTTPS（内网环境不需要加密）
+        client = Minio(
+            endpoint=Config.MINIO_ENDPOINT,
+            access_key=Config.MINIO_ACCESS_KEY,     # MinIO 的用户名
+            secret_key=Config.MINIO_SECRET_KEY,     # MinIO 的密码
+            secure=Config.MINIO_SECURE,             # 是否 HTTPS
+        )
+        # bucket_exists：检查指定的 bucket（桶）是否存在
+        # bucket 类似"文件夹"或"命名空间"，所有文件都存在某个 bucket 里
+        exists = client.bucket_exists(Config.MINIO_BUCKET)
+        if exists:
+            # bucket 存在 → 正常
+            msg = f"{Config.MINIO_ENDPOINT} bucket={Config.MINIO_BUCKET}"
+        else:
+            # bucket 不存在，但 MinIO 服务本身是通的（能连上、能响应）
+            # 把已有 bucket 列表列出来，方便运维判断是需要新建还是配置写错了
+            buckets = [b.name for b in client.list_buckets()]
+            msg = f"bucket '{Config.MINIO_BUCKET}' 不存在，已有: {buckets}"
+        return _result(exists, _elapsed_ms(t0), msg)
+    except Exception as e:
+        return _result(False, _elapsed_ms(t0), str(e))
+
+def check_llm() -> dict[str, Any]:
+    """检查大语言模型（DeepSeek）API 是否可用。
+    
+    做法：先检查 API Key 配没配 → 连上 API → 调 models.list() 验证。
+    models.list() 是 OpenAI 兼容协议的标准接口，很轻量，不会消耗 token。
+    
+    DeepSeek API 兼容 OpenAI 协议，所以用同一个 SDK 就能调用——只是 base_url 指向 DeepSeek 的地址。
+    """
+    t0 = time.monotonic()
+    # 先检查 API Key 有没有配置——没 key 就没必要往下走了
+    if not Config.LLM_API_KEY:
+        return _result(False, _elapsed_ms(t0), "DEEPSEEK_API_KEY 未配置")
+
+    try:
+        # 创建 OpenAI 协议的客户端，但 base_url 指向 DeepSeek 的服务器
+        # api_key 只是为了通过认证，不会真的花钱
+        client = OpenAI(api_key=Config.LLM_API_KEY, base_url=Config.LLM_BASE_URL)
+        # models.list()：问 API "你支持哪些模型？"
+        # 这是最轻的探测方式，不消耗 token，不会产生费用
+        models = client.models.list()
+        # 取返回的第一个模型名做展示，证明 API 真的响应了
+        # models.data 是一个列表，每个元素是一个 model 对象
+        first_id = models.data[0].id if models.data else Config.LLM_MODEL
+        return _result(True, _elapsed_ms(t0), f"{Config.LLM_BASE_URL} model={first_id}")
+    except Exception as e:
+        # models.list 可能不被某些 API 网关支持
+        # 即使探测失败，还是把已配置的模型名返回，方便运维排查
+        return _result(
+            False,
+            _elapsed_ms(t0),
+            f"API 探测失败: {e}",
+            configured_model=Config.LLM_MODEL,
+        )
+
+
+def check_embedding() -> dict[str, Any]:
+    """检查 Embedding（文本向量化）服务是否可用。
+    
+    支持两种模式：
+      - api 模式：调远程 API（和 DeepSeek 一样走 OpenAI 兼容协议）
+      - local 模式：本地运行 BGE 模型（~1.3GB），不适合在 health 里加载
+    
+    Embedding 服务的作用：把一段中文文本变成 1024 个浮点数（向量），
+    这样两段意思相近的文字，它们的向量距离也近——语义搜索靠的就是这个。
+    """
+    t0 = time.monotonic()
+    # EMBEDDING_MODE 决定用哪种模式，在 .env 里配置
+    mode = Config.EMBEDDING_MODE
+
+    if mode == "api":
+        # === api 模式：调远程 Embedding API ===
+        # 同样先检查 API Key 配没配
+        if not Config.EMBEDDING_API_KEY:
+            return _result(
+                False,
+                _elapsed_ms(t0),
+                "EMBEDDING_API_KEY 未配置（api 模式）",
+                mode=mode,
+            )
+        try:
+            # 和 LLM 一样的套路：OpenAI 协议，但指向 Embedding 专用 API
+            client = OpenAI(
+                api_key=Config.EMBEDDING_API_KEY,
+                base_url=Config.EMBEDDING_API_BASE,
+            )
+            # 真调一次 embedding：把 "health" 这个单词转成向量
+            # 这能验证 API Key 有效、模型名正确、API 能正常响应
+            # 输入很短（一个词），token 消耗几乎为零
+            resp = client.embeddings.create(
+                model=Config.EMBEDDING_API_MODEL,  # 例如 "text-embedding-3-small"
+                input=["health"],                    # 要向量化的文本
+            )
+            # 看返回的向量有多少维——例如 1024 或 1536
+            # 这也验证了返回数据的格式正确
+            dim = len(resp.data[0].embedding)
+            return _result(
+                True,
+                _elapsed_ms(t0),
+                f"{Config.EMBEDDING_API_BASE} dim={dim}",
+                mode=mode,
+                model=Config.EMBEDDING_API_MODEL,
+            )
+        except Exception as e:
+            return _result(False, _elapsed_ms(t0), str(e), mode=mode)
+    
+    # === local 模式：本地 BGE 模型 ===
+    # 本地模型 ~1.3GB，加载要好几秒甚至 10 秒以上
+    # 如果在 health 里加载，每次调 /api/health 都得等这么久——太慢！
+    # 所以 local 模式只报告"已配置好，用的时候（首次 RAG 请求）才加载"
+    return _result(
+        True,
+        _elapsed_ms(t0),
+        f"local 模式（懒加载）model={Config.EMBEDDING_LOCAL_MODEL}",
+        mode=mode,
+        note="首次 RAG 请求时加载，health 不触发加载",
+    )
+
+
+# ── 统一入口（app.py 调用这个函数）──────────────────────────────────
+
+def get_health_status() -> dict[str, Any]:
+    """运行全部 5 项依赖检查，组装成健康检查总结果。
+    
+    在 app.py 里这样用：
+        @app.get("/api/health")
+        def health():
+            return get_health_status()
+            
+    前端监控页拿到这个 JSON 后，每一项绿/红显示。
+
+    Returns:
+        {
+          "status": "ok" | "degraded",
+          "generated_at": "2026-07-04T10:30:00+00:00",
+          "checks": {
+              "postgresql": {"ok": true, "latency_ms": 3, "message": "..."},
+              "milvus":    {"ok": true, "latency_ms": 5, "message": "..."},
+              "minio":     {"ok": true, "latency_ms": 2, "message": "..."},
+              "llm":       {"ok": true, "latency_ms": 120, "message": "..."},
+              "embedding": {"ok": true, "latency_ms": 80, "message": "..."},
+          },
+        }
+    
+    意思解读：
+      - status = "ok"     → 全部 5 项都通过，系统完全健康
+      - status = "degraded" → 至少一项失败，系统部分功能受限但不一定完全挂
+    """
+    # 同时调 5 个检查函数（注意这里不是并行，是一个接一个串行执行）
+    # 总耗时 ≈ 5 项耗时之和（每项几毫秒到一百多毫秒，总共 < 1 秒）
+    checks = {
+        "postgresql": check_postgresql(),
+        "milvus": check_milvus(),
+        "minio": check_minio(),
+        "llm": check_llm(),
+        "embedding": check_embedding(),
+    }
+    # 全部成功才标 "ok"，否则标 "degraded"
+    all_ok = all(c.get("ok") for c in checks.values())
+    return {
+        "status": "ok" if all_ok else "degraded",
+        # datetime.now(timezone.utc) 取当前 UTC 时间，isoformat() 转成标准格式
+        # 前端可以根据这个时间判断数据有多"新鲜"
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "checks": checks,
+    }

@@ -31,18 +31,22 @@ from datasets import Dataset
 
 # RAGAS（0.4.x API）
 from ragas import evaluate as ragas_evaluate
-from ragas.metrics.collections import (
-    answer_relevancy,
+from ragas.llms import LangchainLLMWrapper
+from ragas.metrics import (
+    AnswerRelevancy,
     context_precision,
     context_recall,
     faithfulness,
 )
-from ragas.testset import TestsetGenerator
+from ragas.testset import Testset, TestsetGenerator
+from ragas.testset.synthesizers.single_hop.specific import (
+    SingleHopSpecificQuerySynthesizer,
+)
 
 # LangChain（用于 RAGAS 的 LLM / Embedding / Document）
 from langchain_core.documents import Document as LangchainDocument
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_openai import ChatOpenAI
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 # 项目内
 from rag.config import Config
@@ -61,10 +65,199 @@ OUTPUT_DIR = Path(__file__).resolve().parent.parent / "eval_results"
 # 默认测试集大小
 DEFAULT_TEST_SIZE = 5
 
+# 中文输出字段映射（保留 RAGAS 英文 metric 名便于对照）
+METRIC_LABELS: Dict[str, str] = {
+    "faithfulness": "忠实度 (faithfulness)",
+    "context_recall": "上下文召回率 (context_recall)",
+    "context_precision": "上下文精确率 (context_precision)",
+    "answer_relevancy": "答案相关性 (answer_relevancy)",
+}
+
+SYNTHESIZER_LABELS: Dict[str, str] = {
+    "single_hop_specific_query_synthesizer": "单跳查询 (single_hop)",
+    "multi_hop_specific_query_synthesizer": "多跳查询 (multi_hop)",
+    "multi_hop_abstract_query_synthesizer": "多跳抽象查询 (multi_hop_abstract)",
+}
+
+QUERY_STYLE_LABELS: Dict[str, str] = {
+    "POOR_GRAMMAR": "语法较差 (POOR_GRAMMAR)",
+    "MISSPELLED": "含拼写错误 (MISSPELLED)",
+    "PERFECT_GRAMMAR": "语法规范 (PERFECT_GRAMMAR)",
+}
+
+QUERY_LENGTH_LABELS: Dict[str, str] = {
+    "SHORT": "短 (SHORT)",
+    "MEDIUM": "中 (MEDIUM)",
+    "LONG": "长 (LONG)",
+}
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    """清理 NaN/Inf，保证 JSON 可序列化。"""
+    import math
+
+    if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+        return None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_value(v) for v in obj]
+    return obj
+
+
+def _label_synthesizer(name: Optional[str]) -> Optional[str]:
+    if not name:
+        return None
+    return SYNTHESIZER_LABELS.get(name, name)
+
+
+def _label_query_style(style: Optional[str]) -> Optional[str]:
+    if not style:
+        return None
+    return QUERY_STYLE_LABELS.get(style, style)
+
+
+def _label_query_length(length: Optional[str]) -> Optional[str]:
+    if not length:
+        return None
+    return QUERY_LENGTH_LABELS.get(length, length)
+
+
+def _decode_synthesizer(label: Optional[str]) -> Optional[str]:
+    if not label:
+        return None
+    for key, zh in SYNTHESIZER_LABELS.items():
+        if label == zh or label == key:
+            return key
+    return label
+
+
+def _decode_query_style(label: Optional[str]) -> Optional[str]:
+    if not label:
+        return None
+    for key, zh in QUERY_STYLE_LABELS.items():
+        if label == zh or label == key:
+            return key
+    return label
+
+
+def _decode_query_length(label: Optional[str]) -> Optional[str]:
+    if not label:
+        return None
+    for key, zh in QUERY_LENGTH_LABELS.items():
+        if label == zh or label == key:
+            return key
+    return label
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(_sanitize_json_value(data), f, ensure_ascii=False, indent=2)
+
+
+def _testset_to_zh_records(testset: Testset) -> List[Dict[str, Any]]:
+    """RAGAS Testset → 中文 JSON 记录列表。"""
+    records: List[Dict[str, Any]] = []
+    for row in testset.to_list():
+        records.append({
+            "问题": row.get("user_input", ""),
+            "参考答案": row.get("reference", ""),
+            "参考上下文": row.get("reference_contexts") or [],
+            "虚拟用户": row.get("persona_name"),
+            "问题风格": _label_query_style(row.get("query_style")),
+            "问题长度": _label_query_length(row.get("query_length")),
+            "出题器": _label_synthesizer(row.get("synthesizer_name")),
+        })
+    return records
+
+
+def _zh_record_to_ragas(row: Dict[str, Any]) -> Dict[str, Any]:
+    """中文 JSON 记录 → RAGAS from_list 格式（兼容旧英文键）。"""
+    import math
+
+    def _norm_optional(val: Any) -> Any:
+        if val is None:
+            return None
+        if isinstance(val, float) and math.isnan(val):
+            return None
+        return val
+
+    if "问题" in row or "user_input" in row:
+        question = row.get("问题", row.get("user_input", ""))
+        reference = row.get("参考答案", row.get("reference", ""))
+        contexts = row.get("参考上下文", row.get("reference_contexts", []))
+        synthesizer_raw = _norm_optional(row.get("出题器", row.get("synthesizer_name")))
+        style_raw = _norm_optional(row.get("问题风格", row.get("query_style")))
+        length_raw = _norm_optional(row.get("问题长度", row.get("query_length")))
+        persona = _norm_optional(row.get("虚拟用户", row.get("persona_name")))
+        item = {
+            "user_input": question,
+            "reference": reference,
+            "reference_contexts": contexts or [],
+            "synthesizer_name": _decode_synthesizer(synthesizer_raw),
+        }
+        if persona is not None:
+            item["persona_name"] = persona
+        if style_raw is not None:
+            item["query_style"] = _decode_query_style(style_raw)
+        if length_raw is not None:
+            item["query_length"] = _decode_query_length(length_raw)
+        return item
+    # 已是 RAGAS 键
+    cleaned = {k: _norm_optional(v) for k, v in row.items()}
+    if cleaned.get("persona_name") is None:
+        cleaned.pop("persona_name", None)
+    if cleaned.get("query_style") is None:
+        cleaned.pop("query_style", None)
+    if cleaned.get("query_length") is None:
+        cleaned.pop("query_length", None)
+    return cleaned
+
+
+def _sample_scores_to_zh(row: Dict[str, Any]) -> Dict[str, Any]:
+    """单条评估样本 → 中文字段名。"""
+    zh_row = {
+        "问题": row.get("user_input", row.get("question", "")),
+        "检索上下文": row.get("retrieved_contexts", row.get("contexts", [])),
+        "系统回答": row.get("response", row.get("answer", "")),
+        "参考答案": row.get("reference", row.get("ground_truth", "")),
+    }
+    for metric_key, label in METRIC_LABELS.items():
+        if metric_key in row:
+            zh_row[label] = row[metric_key]
+    return zh_row
+
+
+def _metric_means_to_zh(means: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        METRIC_LABELS[key]: means[key]
+        for key in METRIC_LABELS
+        if key in means
+    }
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # 1. RAGAS 组件初始化
 # ═══════════════════════════════════════════════════════════════════════
+
+def _build_ragas_metrics() -> list:
+    """构建 RAGAS 指标列表（DeepSeek 仅支持 n=1，answer_relevancy 需降 strictness）。"""
+    return [
+        faithfulness,
+        context_recall,
+        context_precision,
+        AnswerRelevancy(strictness=1),
+    ]
+
+
+def _build_ragas_llm_wrapper(temperature: float = 0.0) -> LangchainLLMWrapper:
+    """创建 RAGAS 使用的 LLM 包装器（bypass_n 避免 DeepSeek 拒绝 n>1）。"""
+    return LangchainLLMWrapper(
+        _build_ragas_llm(temperature=temperature),
+        bypass_n=True,
+    )
+
 
 def _build_ragas_llm(temperature: float = 0.0) -> ChatOpenAI:
     """创建 RAGAS 使用的 LLM 客户端（DeepSeek，OpenAI 兼容接口）。
@@ -75,29 +268,33 @@ def _build_ragas_llm(temperature: float = 0.0) -> ChatOpenAI:
     Returns:
         配置好的 ChatOpenAI 实例
     """
-    # TODO(human): 用 Config.LLM_API_KEY / Config.LLM_BASE_URL / Config.LLM_MODEL 初始化 ChatOpenAI，temperature 用参数值
     return ChatOpenAI(
         api_key=Config.LLM_API_KEY,
         base_url=Config.LLM_BASE_URL,
         model=Config.LLM_MODEL,
-        temperature=temperature,        # 0.0
+        temperature=temperature,
     )
 
 
-def _build_ragas_embeddings() -> HuggingFaceEmbeddings:
-    """创建 RAGAS 使用的 Embedding 客户端（本地 BGE 模型）。
+def _build_ragas_embeddings() -> HuggingFaceEmbeddings | OpenAIEmbeddings:
+    """创建 RAGAS 使用的 Embedding 客户端。
 
-    复用 Config 已配置的 BGE 模型路径（bge-large-zh-v1.5），
-    通过 LangChain 的 HuggingFaceEmbeddings 包装，供 RAGAS TestsetGenerator 使用。
+    与主 RAG 链路一致：ECS 默认 ``EMBEDDING_MODE=api`` 走 SiliconFlow；
+    本地模式才加载 BGE。
 
     Returns:
-        配置好的 HuggingFaceEmbeddings 实例
+        配置好的 Embedding 实例
     """
-    # TODO(human): 用 Config.EMBEDDING_LOCAL_MODEL 初始化 HuggingFaceEmbeddings，device="cpu"
+    if Config.EMBEDDING_MODE == "api":
+        return OpenAIEmbeddings(
+            api_key=Config.EMBEDDING_API_KEY,
+            base_url=Config.EMBEDDING_API_BASE,
+            model=Config.EMBEDDING_API_MODEL,
+        )
     return HuggingFaceEmbeddings(
         model_name=Config.EMBEDDING_LOCAL_MODEL,
         model_kwargs={"device": "cpu"},
-        encode_kwargs = {"normalize_embeddings": True}  # L2 归一化，和Milvus IP 度量一致
+        encode_kwargs={"normalize_embeddings": True},   # L2 归一化，和Milvus IP 度量一致
     )
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -157,11 +354,37 @@ def _load_parent_docs_from_milvus(
 # 3. 测试集生成
 # ═══════════════════════════════════════════════════════════════════════
 
+def _load_cached_testset(path: Path, min_size: int = 1) -> Optional[Testset]:
+    """从 JSON 缓存加载测试集（支持中文/英文两种键名）。"""
+    if not path.exists():
+        return None
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        # 新版报告内嵌测试集
+        data = data.get("测试集") or data.get("testset") or []
+    if len(data) < min_size:
+        return None
+    ragas_rows = [_zh_record_to_ragas(row) for row in data]
+    return Testset.from_list(ragas_rows)
+
+
+def _extract_test_items(testset: Testset) -> tuple[list[str], list[str]]:
+    """从 RAGAS Testset 提取问题与参考答案。"""
+    questions: list[str] = []
+    ground_truths: list[str] = []
+    for sample in testset.samples:
+        ev = sample.eval_sample
+        questions.append(ev.user_input or "")
+        ground_truths.append(ev.reference or "")
+    return questions, ground_truths
+
+
 def generate_testset(
     documents: List[LangchainDocument],
     test_size: int = DEFAULT_TEST_SIZE,
     output_dir: Optional[Path] = None,
-) -> Dataset:
+) -> Testset:
     """用 RAGAS TestsetGenerator 从文档自动生成 {问题, 标准答案, 上下文} 三元组。
 
     Args:
@@ -186,24 +409,22 @@ def generate_testset(
         embedding_model=embeddings,       # 注意参数名是 embedding_model
     )
 
-    # ③ 自动生成测试集
+    # 只用 single-hop 出题，避免 multi-hop 偶发 JSON 解析失败
+    single_hop = SingleHopSpecificQuerySynthesizer(llm=generator.llm)
+
+    # ③ 自动生成测试集（Milvus 父块已是预切分 chunk，走 prechunked 路径，避免 headlines 报错）
     print(f"正在从 {len(documents)} 个文档块生成 {test_size} 条测试样本...")
-    testset = generator.generate_with_langchain_docs(
-        documents=documents,
-        testset_size=test_size,           # 注意参数名是 testset_size
-        query_distribution={              # 注意参数名是 query_distribution
-            "simple": 0.4,                # 简单单文档问题
-            "reasoning": 0.3,             # 需要推理的问题
-            "multi_context": 0.3,         # 跨多片段的问题
-        },
-      )
+    testset = generator.generate_with_chunks(
+        chunks=documents,
+        testset_size=test_size,
+        query_distribution=[(single_hop, 1.0)],
+    )
     print(f"测试集生成完成，共 {len(testset)} 条")
 
-    # ④ 保存 JSON 备份（output_dir 为 None 则用默认 OUTPUT_DIR）
+    # ④ 保存中文 JSON 备份
     out_dir = output_dir or OUTPUT_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
     save_path = out_dir / "testset.json"
-    testset.to_pandas().to_json(save_path, orient="records", force_ascii=False, indent=2)
+    _write_json(save_path, _testset_to_zh_records(testset))
     print(f"测试集已保存: {save_path}")
 
     return testset
@@ -258,7 +479,7 @@ def _init_rag_service() -> RagService:
 # 5. 评估主流程
 # ═══════════════════════════════════════════════════════════════════════
 
-def evaluate_rag(rag_service: RagService, testset: Dataset) -> Dict[str, Any]:
+def evaluate_rag(rag_service: RagService, testset: Testset) -> Dict[str, Any]:
     """使用 RAGAS 评估 RagService 性能。
 
     对 testset 中每个问题：
@@ -274,27 +495,28 @@ def evaluate_rag(rag_service: RagService, testset: Dataset) -> Dict[str, Any]:
         评估结果字典，包含各指标均值和每条样本的明细
     """
     print("开始评估 RagService 性能...")
-    print(f"正在评估 {len(testset)} 个测试样本...")
+    test_questions, test_ground_truths = _extract_test_items(testset)
+    print(f"正在评估 {len(test_questions)} 个测试样本...")
     
     questions = []
     answers = []
     contexts_list = []
     ground_truths = []
 
-    for i, question in enumerate(testset["question"], 1):
-        print(f" - [{i}/{len(testset)}] 查询：{question[:60]}...")
+    for i, question in enumerate(test_questions, 1):
+        print(f" - [{i}/{len(test_questions)}] 查询：{question[:60]}...")
         result = rag_service.query(question)
 
         # 提取回答和检索到的文档文本
         answer = result.get("answer", "")
         sources = result.get("sources", [])
-        # 优先用 parent_text （传给 LLM 的完整上下文）
-        ctx = [s.get("parent_text" or s.get("text", "")) for s in sources]
+        # 优先用 parent_text（传给 LLM 的完整上下文）
+        ctx = [s.get("parent_text") or s.get("text", "") for s in sources]
 
         questions.append(question)
         answers.append(answer)
         contexts_list.append(ctx)
-        ground_truths.append(testset["ground_truth"][i-1])
+        ground_truths.append(test_ground_truths[i - 1])
 
     # 构建 RAGAS 评估数据集
     eval_dataset = Dataset.from_dict({
@@ -306,13 +528,14 @@ def evaluate_rag(rag_service: RagService, testset: Dataset) -> Dict[str, Any]:
 
     # 调 RAGAS 自动打分
     print("正在调用 RAGAS 自动打分...")
-    llm = _build_ragas_llm(temperature=0.0)
+    llm = _build_ragas_llm_wrapper(temperature=0.0)
     embeddings = _build_ragas_embeddings()
     scores = ragas_evaluate(
         dataset=eval_dataset,
-        metrics=[faithfulness, context_recall, context_precision, answer_relevancy],
+        metrics=_build_ragas_metrics(),
         llm=llm,
         embeddings=embeddings,
+        raise_exceptions=False,
     )
 
     # 处理 NaN/Inf → None（JSON 序列化兼容）。not a number / 无穷大，python中的float类型中存在，但JSON不支持
@@ -331,15 +554,14 @@ def evaluate_rag(rag_service: RagService, testset: Dataset) -> Dict[str, Any]:
     for row in result:
         cleaned_rows.append({k: sanitize(v) for k, v in row.items()})
     
-    # 计算各指标均值
+    # 计算各指标均值（只统计数值型字段，跳过 question 等文本列）
     means = {}
-    # 遍历第一个样本评估结果中的所有字段（所有样本字段结构相同）
-    for key in cleaned_rows[0]:
-        if key == "question":
-            continue
-        # 收集每个指标字段在整个样本评估结果列表中所有非None的值 
-        vals = [r[key] for r in cleaned_rows if r[key] is not None]
-        # 计算平均值（如果全为None则返回None）
+    metric_keys = ("faithfulness", "context_recall", "context_precision", "answer_relevancy")
+    for key in metric_keys:
+        vals = [
+            r[key] for r in cleaned_rows
+            if key in r and isinstance(r[key], (int, float)) and r[key] is not None
+        ]
         means[key] = sum(vals) / len(vals) if vals else None
     # 最终结果示例：
     # means = {
@@ -362,7 +584,7 @@ def evaluate_rag(rag_service: RagService, testset: Dataset) -> Dict[str, Any]:
 
 def save_report(
     scores: Dict[str, Any],
-    testset: Dataset,
+    testset: Testset,
     output_dir: Optional[Path] = None,
 ) -> Path:
     """将评估结果和测试集保存为带时间戳的 JSON 文件。
@@ -386,17 +608,16 @@ def save_report(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     report_path = out_dir / f"eval_report_{timestamp}.json"
 
-    # 构建评估报告
     report = {
-        "timestamp": timestamp,
-        "metrics": scores.get("metric_means", {}),      # 各指标的均分
-        "per_sample": scores.get("per_sample", []),      # 每个样本的评估结果
-        "testset": testset.to_pandas().to_dict(orient="records"),  # 测试集的问题和标准答案
+        "评估时间": timestamp,
+        "说明": "RAGAS 自动评估报告（字段中文展示，括号内为 RAGAS 英文 metric 名）",
+        "样本数量": len(scores.get("per_sample", [])),
+        "指标均分": _metric_means_to_zh(scores.get("metric_means", {})),
+        "样本明细": [_sample_scores_to_zh(row) for row in scores.get("per_sample", [])],
+        "测试集": _testset_to_zh_records(testset),
     }
 
-    # 将评估结果写入json文件
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)  # 中文字符直接显示不被转义 + JSON 格式化缩进
+    _write_json(report_path, report)
 
     print(f"评估报告已保存: {report_path}")
     return report_path
@@ -458,10 +679,14 @@ def main(test_size: int = DEFAULT_TEST_SIZE):
             print(f"警告：实际加载的文档数少于测试样本数{test_size}，仅加载了 {len(docs)} 个文档")
         print(f"   采样完成: {len(docs)} 个文档块")
 
-        # Step 2: RAGAS 自动出题
+        # Step 2: RAGAS 自动出题（优先复用缓存，避免重复 LLM 调用）
         print("\n── ② 自动出题 ──")
-        testset = generate_testset(docs, test_size=len(docs))
-        # testset = generate_testset(docs, test_size)
+        cache_path = OUTPUT_DIR / "testset.json"
+        testset = _load_cached_testset(cache_path, min_size=1)
+        if testset is not None:
+            print(f"   复用缓存测试集: {cache_path} ({len(testset)} 条)")
+        else:
+            testset = generate_testset(docs, test_size=len(docs))
 
         # Step 3: 初始化 RagService（BM25 + Vector + RRF）
         print("\n── ③ 初始化 RagService ──")
