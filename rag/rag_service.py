@@ -117,6 +117,9 @@ class RagService:
         )
         
         self.use_rerank = Config.USE_RERANK     # 默认关闭重排序
+        # 重排模型懒加载缓存：CrossEncoder 实例必须复用，
+        # 否则每次查询都要重新加载 1.3GB 模型（几秒 + 内存抖动）
+        self._reranker = None
 
     # ── 检索管线 ──────────────────────────────────────────────────
 
@@ -187,16 +190,17 @@ class RagService:
         if not self.use_rerank:
             return documents[:top_n]
         
-        # 1. 加载模型（首次调用时下载 ~1.3GB，后续调用复用）
-        from sentence_transformers import CrossEncoder
-        model = CrossEncoder("BAAI/bge-reranker-large")
+        # 1. 加载模型（首次调用时下载 ~1.3GB，之后复用同一实例）
+        if self._reranker is None:
+            from sentence_transformers import CrossEncoder
+            self._reranker = CrossEncoder("BAAI/bge-reranker-large")
 
         # 2. 构建 (query, doc_text) 对
         #    每个文档取 text 字段（子块文本，512 tokens，足够判断相关性）
         pairs = [[query, doc["text"]] for doc in documents]
 
         # 3. 模型预测相关性分数，返回每个 pair 的分数列表
-        scores = model.predict(pairs)
+        scores = self._reranker.predict(pairs)
 
         # 4. 把分数注入每个文档的 rerank_score 字段
         for i, score in enumerate(scores):
@@ -459,8 +463,10 @@ class RagService:
 
             # 步骤 7：逐 chunk 推送 delta
             async for chunk in stream:
-                # chunk.choices[0].delta.content 是这一小段文本
+                # 有些兼容服务会发 choices 为空的 chunk（只带 usage），先判空再取
                 # 最后一个 chunk 的 delta.content 可能是 None（只有 finish_reason)
+                if not chunk.choices:
+                    continue
                 delta = chunk.choices[0].delta
                 if delta.content is not None:
                     yield {"type": "delta", "content": delta.content}

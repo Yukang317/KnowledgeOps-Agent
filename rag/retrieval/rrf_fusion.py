@@ -150,6 +150,7 @@ class RRFFusion:
             - vector_rank: int | None, 在向量结果中的排名
             - vector_score: float | None, 向量原始分数
             - text: str, 最相关的 chunk 文本（优先取向量结果）
+            - parent_text: str | None, 父块完整上下文（来自向量结果，BM25 通道没有）
             - doc_name: str | None, 文档名
             - doc_type: str | None, 文件类型
 
@@ -201,6 +202,9 @@ class RRFFusion:
                 else bm25_info["text"] if bm25_info
                 else ""
             )
+            # parent_text（父块完整上下文）只在 vector 结果里有；必须透传下去，
+            # 否则 rag_service._build_context 拿不到父块，只能退回 512 字子块
+            parent_text = vector_info.get("parent_text") if vector_info else None
             # doc_name/doc_type 只在 vector 结果里有（BM25 没存这些字段）
             doc_name = vector_info.get("doc_name") if vector_info else None
             doc_type = vector_info.get("doc_type") if vector_info else None
@@ -213,6 +217,7 @@ class RRFFusion:
                 "vector_rank": vector_info["rank"] if vector_info else None,
                 "vector_score": vector_info["score"] if vector_info else None,
                 "text": text,
+                "parent_text": parent_text,
                 "doc_name": doc_name,
                 "doc_type": doc_type,
             }

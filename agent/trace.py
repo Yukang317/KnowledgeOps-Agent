@@ -39,6 +39,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator, Iterator, Optional
 
+import logging
+logger = logging.getLogger(__name__)
+
+MAX_TRACE_BYTES = 20 * 1024 * 1024      # 20MB，超了就把旧文件挪成 .1
+
 # LangSmith 是 langchain 的传递依赖，无需单独 pip install
 # 未配置 API Key 时，tracing_context 是空操作，不会报错
 try:
@@ -112,7 +117,7 @@ def log_event(
     latency_ms: Optional[int] = None,
     **data: Any,        # 收集所有多余的关键字参数
 ) -> None:
-    """追加一行 JSON 到本地的 trace 日志
+    """追加一行 JSON 到本地的 trace 日志（失败不影响主流程）
 
     所有打点都走这个函数，保证格式统一、方便 jq/grep
 
@@ -124,23 +129,33 @@ def log_event(
         data: 任意业务字段（intent、tool、error 等），自由扩展
     """
 
-    record = TraceEvent(
-        trace_id=trace_id,
-        session_id=session_id,
-        event=event,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        latency_ms=latency_ms,
-        data=data,
-    )
+    try:                        # 兜底层：整个函数包住
+        record = TraceEvent(
+            trace_id=trace_id,
+            session_id=session_id,
+            event=event,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            latency_ms=latency_ms,
+            data=data,
+        )
 
-    _ensure_log_dir()
+        _ensure_log_dir()
 
-    line = json.dumps(asdict(record), ensure_ascii=False)   # asdict 后变成普通字典
-    # json.dumps({"msg": "你好"}, ensure_ascii=False)   # → '{"msg": "你好"}'
-    # json.dumps({"msg": "你好"}, ensure_ascii=True)    # → '{"msg": "\\u4f60\\u597d"}'    确保非 ASCII 字符转义
-    
-    with open(TRACE_LOG_PATH, "a", encoding="utf-8") as f:      # "a" 表示末尾追加
-        f.write(line + "\n")
+        # 防御层：超过上限就轮转，日志体积有界
+        if TRACE_LOG_PATH.exists() and TRACE_LOG_PATH.stat().st_size > MAX_TRACE_BYTES:
+            TRACE_LOG_PATH.replace(TRACE_LOG_PATH.with_suffix(".jsonl.1"))
+            # .replace 同目录改名，覆盖旧 .1；只保留一份备份，磁盘占用 ≤ 40MB
+
+
+
+        line = json.dumps(asdict(record), ensure_ascii=False)   # asdict 后变成普通字典
+        # json.dumps({"msg": "你好"}, ensure_ascii=False)   # → '{"msg": "你好"}'
+        # json.dumps({"msg": "你好"}, ensure_ascii=True)    # → '{"msg": "\\u4f60\\u597d"}'    确保非 ASCII 字符转义
+        
+        with open(TRACE_LOG_PATH, "a", encoding="utf-8") as f:      # "a" 表示末尾追加
+            f.write(line + "\n")
+    except Exception as e:
+        logger.warning("trace 写入失败（不影响主流程）: %s", e)
 
 
 # ── 语义化打点（main_graph 调用这些，不直接拼 event 名）──────

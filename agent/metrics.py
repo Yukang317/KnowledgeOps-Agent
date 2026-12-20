@@ -38,18 +38,19 @@ def load_trace_events() -> list[dict[str, Any]]:
     if not TRACE_LOG_PATH.exists():
         return []
 
-    # ·splitlines()→['{第1行json}','{第2行json}','{第3行json}'] ←切成列表
-    lines = TRACE_LOG_PATH.read_text(encoding="utf-8").strip().splitlines()
+    # # ·splitlines()→['{第1行json}','{第2行json}','{第3行json}'] ←切成列表
+    # lines = TRACE_LOG_PATH.read_text(encoding="utf-8").strip().splitlines()
     events: list[dict[str, Any]] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:
-            # 单行损坏不影响整文件统计，跳过即可
-            continue
+    with TRACE_LOG_PATH.open("r", encoding="utf-8") as f:   # 逐行迭代，不再一次性 read_text
+        for line in f:              # 每次只读一行，内存占用从「整个文件」降到「一行 + 结果列表」。
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                # 单行损坏不影响整文件统计，跳过即可
+                continue
     return events
 
 

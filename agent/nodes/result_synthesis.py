@@ -12,6 +12,11 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from db import save_message
 from agent.bound import get_bound_summary
 from agent.state import MainState, StateField
+from agent.context_budget import get_tool_result_budget, normalize_budget_mode, trim_to_char_budget
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+
+import logging
+logger = logging.getLogger(__name__)
 
 # ── System Prompt ─────────────────────────────────────────────
 
@@ -90,17 +95,31 @@ def result_synthesis(state: MainState, model: BaseChatModel) -> dict:
                 results_text += f"{tr.data}\n"
             else:
                 results_text += f"（搜索失败：{tr.error}）\n"
+        # 按 tool 区预算裁剪，避免外部返回撑爆 prompt
+        mode = normalize_budget_mode(state.get(StateField.INTENT))      # 本轮意图的预算档位
+        results_text = trim_to_char_budget(
+                                results_text,                   # 好的「【工具检索结果】+ 每条 ToolResult.data/error」整段文本
+                                get_tool_result_budget(mode)    # 该档位 tool 区允许的最大字符数
+                        )
         user_content = f"{question}\n{results_text}"
     
     messages.append(HumanMessage(content=user_content))
 
     # 5. 调用 LLM 生成回复
-    response = model.invoke(messages)
-    answer = response.content.strip()
+    try:
+        response = invoke_llm(messages, model=model)
+        raw = response.content
+        answer = (raw if isinstance(raw, str) else str(raw)).strip()    # 回复改为字符串
+    except Exception as e:
+        logger.error("合成 LLM 调用失败：%s", e)
+        answer = "抱歉，AI服务暂时不可用，请稍后再试。"
 
     # 6. 保存消息到 PG （先存用户问题，后存 AI 回复）
-    save_message(session_id, "user", question)
-    save_message(session_id, "assistant", answer)
+    try:
+        save_message(session_id, "user", question)
+        save_message(session_id, "assistant", answer)
+    except Exception as e:
+        logger.error("PG 消息保存失败: %s", e)  # 与 task_aggregate.py 的 PG 消息保存一致
 
     # 7. 返回 State 更新
     return {

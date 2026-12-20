@@ -18,7 +18,7 @@
   6. truncate_memory 超限有 mock LLM → 走摘要
   7. apply_history_budget 未超限全保留
   8. apply_history_budget 超限 + mock LLM → 前置摘要 SystemMessage
-  9. load_context task 模式 → 调用 truncate_memory 且 budget.memory 正确
+  9. load_context 全额注入历史 + 原文 MEMORY.md（读路径不调 LLM、不做预算裁剪）
 """
 
 from __future__ import annotations
@@ -151,38 +151,40 @@ def run_context_test(case: ContextTestCase) -> ContextTestResult:
             return ContextTestResult(case, False, f"合并后超预算: {messages_char_count(out)}")
         return ContextTestResult(case, True, f"摘要+recent 共 {len(out)} 条")
 
-    if name == "load_context_task_mode":
-        fake_pg = [
-            {"role": "user", "content": "你好"},
-            {"role": "assistant", "content": "你好，有什么可以帮你？"},
-        ]
+    if name == "load_context_full_inject":
+        # 120 条历史（超过旧 MAX_HISTORY_FETCH=100）→ 应全额返回
+        fake_pg = []
+        for i in range(60):
+            fake_pg.append({"role": "user", "content": f"问题{i}"})
+            fake_pg.append({"role": "assistant", "content": f"回答{i}"})
         fake_memory = "# 用户画像\n\n- 测试用户"
         state = {
             StateField.SESSION_ID: "ctx-test-session",
             StateField.INTENT: "task",
         }
-        budget = get_context_budget("task")
 
         with patch("agent.nodes.load_context.db_load_messages", return_value=fake_pg), \
              patch("agent.nodes.load_context.os.path.exists", return_value=True), \
              patch("builtins.open", mock_open(read_data=fake_memory)), \
-             patch(
-                 "agent.nodes.load_context.truncate_memory",
-                 side_effect=lambda c, max_chars, model=None: c[:max_chars],
-             ) as mock_truncate:
+             patch("agent.nodes.load_context.invoke_llm") as mock_invoke, \
+             patch("agent.nodes.load_context.apply_history_budget") as mock_hist, \
+             patch("agent.nodes.memory_update.truncate_memory") as mock_truncate:
             result = load_context(state, model=build_mock_llm("unused"))
 
         if StateField.HISTORY_MESSAGES not in result:
             return ContextTestResult(case, False, "缺少 history_messages")
-        if len(result[StateField.HISTORY_MESSAGES]) != 2:
-            return ContextTestResult(case, False, "历史消息条数不对")
-        mock_truncate.assert_called_once()
-        call_kwargs = mock_truncate.call_args
-        if call_kwargs.kwargs.get("max_chars") != budget.memory:
+        if len(result[StateField.HISTORY_MESSAGES]) != 120:
             return ContextTestResult(
-                case, False, f"truncate max_chars 应为 {budget.memory}，实际 {call_kwargs.kwargs.get('max_chars')}"
+                case, False, f"应全额返回 120 条，实际 {len(result[StateField.HISTORY_MESSAGES])}"
             )
-        return ContextTestResult(case, True, f"task 模式 memory 预算={budget.memory}")
+        if result[StateField.MEMORY_CONTEXT] != fake_memory:
+            return ContextTestResult(case, False, f"MEMORY 应原样注入，实际 {result[StateField.MEMORY_CONTEXT]!r}")
+        for name_, mock_ in (("invoke_llm", mock_invoke),
+                             ("apply_history_budget", mock_hist),
+                             ("truncate_memory", mock_truncate)):
+            if mock_.called:
+                return ContextTestResult(case, False, f"load_context 不应调用 {name_}")
+        return ContextTestResult(case, True, "120 条历史全额 + MEMORY 原样，且未调 LLM/裁剪")
 
     return ContextTestResult(case, False, f"未知用例: {name}")
 
@@ -214,7 +216,7 @@ def main() -> int:
         ContextTestCase("truncate_llm_summarize", "truncate_memory mock LLM 摘要"),
         ContextTestCase("history_under_budget", "apply_history_budget 未超限"),
         ContextTestCase("history_with_summary", "apply_history_budget LLM 摘要+recent"),
-        ContextTestCase("load_context_task_mode", "load_context task 模式接 truncate_memory"),
+        ContextTestCase("load_context_full_inject", "load_context 全额注入历史+MEMORY，不调 LLM"),
     ]
     results = [run_context_test(c) for c in cases]
     return 1 if print_report(results) > 0 else 0

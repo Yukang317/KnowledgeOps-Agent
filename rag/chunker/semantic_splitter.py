@@ -189,7 +189,9 @@ def split_by_type(
     Returns:
         SemanticChunk 列表
     """
-    doc_type = doc_type.lower()
+    # 调用方（indexer）传进来的是带点的扩展名（".md" / ".pdf" / ".txt"），
+    # 先去掉点再比对，否则 markdown 标题分块分支永远不会命中
+    doc_type = doc_type.lower().lstrip(".")
 
 
     if doc_type in ["md", "markdown", "pdf", "docx"]:

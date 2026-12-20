@@ -16,11 +16,13 @@ from typing import Optional
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
-from langchain.chat_models import init_chat_model
+# from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from rag.config import Config
+# from rag.config import Config
 
+from agent.llm_setting import get_llm, invoke_llm_safe      # 全项目唯一 LLM 单例：init时带 timeout=30s
+from langchain_core.messages import HumanMessage
 from agent.state import MainState, StateField
 from agent.nodes import load_context, result_synthesis
 from agent.nodes.memory_update import memory_update
@@ -60,28 +62,28 @@ DEFAULT_TOKEN_BUDGET_ESTIMATE = 8_000 # 软 token 预算8000
 
 # ── LLM 实例（模块级单例）─────────────────────────────────────
 
-_llm = None   # 模块级缓存
+# _llm = None   # 模块级缓存
 
-# get_llm() 在 main_graph.py 里是单例——整个 Graph 共用同一个 LLM 实例，配置来自 .env（DeepSeek API Key 等）。
-def get_llm() -> BaseChatModel:
-  """懒加载 LLM 单例，和 sagt_agent 的 llm_setting.py 同模式。
+# # get_llm() 在 main_graph.py 里是单例——整个 Graph 共用同一个 LLM 实例，配置来自 .env（DeepSeek API Key 等）。
+# def get_llm() -> BaseChatModel:
+#   """懒加载 LLM 单例，和 sagt_agent 的 llm_setting.py 同模式。
     
-  和 RagService 共享 Config 中的 LLM 配置（DEEPSEEK_API_KEY 等），
-  不额外引入新的环境变量。
-  """
-  global _llm
-  if _llm is not None:
-    return _llm
+#   和 RagService 共享 Config 中的 LLM 配置（DEEPSEEK_API_KEY 等），
+#   不额外引入新的环境变量。
+#   """
+#   global _llm
+#   if _llm is not None:
+#     return _llm
 
-  _llm = init_chat_model(
-    model=Config.LLM_MODEL,
-    model_provider="openai",
-    base_url=Config.LLM_BASE_URL,
-    api_key=Config.LLM_API_KEY,
-    temperature=Config.LLM_TEMPERATURE,   # 0.1 RAG场景偏保守
-  )
+#   _llm = init_chat_model(
+#     model=Config.LLM_MODEL,
+#     model_provider="openai",
+#     base_url=Config.LLM_BASE_URL,
+#     api_key=Config.LLM_API_KEY,
+#     temperature=Config.LLM_TEMPERATURE,   # 0.1 RAG场景偏保守
+#   )
 
-  return _llm
+#   return _llm
 
 
 # 内部判断函数，基于工具结果决定是否继续调用
@@ -93,64 +95,78 @@ def _should_continue_by_observation(
   elapsed_ms: int,
   time_budget_ms: int,
   model: BaseChatModel,
-) -> tuple[bool, str]:
-  """规则优先 + LLM 兜底：判断是否需要继续调用工具
-  
-  Args:
-    question: 用户问题
-    latest_tool_result: 最新工具结果
-    turn_count: 当前循环次数
-    max_turns: 最大循环次数   
-    elapsed_ms: 当前累计耗时
-    time_budget_ms: 总超时预算
-    model: LangChain ChatModel 实例
-  
-  Returns:
-    tuple[bool, str]: 是否继续调用，继续调用原因
-  """
+) -> tuple[bool, str, str]:
+    """规则优先 + LLM 兜底：判断是否需要继续调用工具
 
-  # 规则 1：达到最大次数
-  if turn_count >= max_turns:
-    return False, "reach_max_turns"
+    Args:
+      question: 用户问题
+      latest_tool_result: 最新工具结果
+      turn_count: 当前循环次数
+      max_turns: 最大循环次数
+      elapsed_ms: 当前累计耗时
+      time_budget_ms: 总超时预算
+      model: LangChain ChatModel 实例
 
-  # 规则 2：工具执行失败
-  if not latest_tool_result.success:
-    return False, "tool_failed"
+    Returns:
+      tuple[bool, str, str]: (是否继续, 原因, 下一轮查询)；不继续/没给改写时为空串
+    """
 
-  # 规则 3：超时
-  if elapsed_ms >= time_budget_ms:
-    return False, "timeout"
+    # 规则 1：达到最大次数
+    if turn_count >= max_turns:
+      return False, "reach_max_turns", ""
 
-  # 规则 4：结果已充分（>80 字符）
-  data_str = str(latest_tool_result.data) if latest_tool_result.data else ""
-  if len(data_str) > 80:
-    return False, "enough_information"
+    # 规则 2：工具执行失败
+    if not latest_tool_result.success:
+      return False, "tool_failed", ""
 
-  # 规则 5：LLM 兜底
-  prompt = (
-    f"用户问题：{question}\n"
-    f"工具返回内容：{data_str[:500]}\n\n"
-    f"以上信息是否足够回答用户问题？\n"
-    f"如果足够，只回复 STOP。如果还需要更多信息，只回复 CONTINUE。\n"
-    f"不要解释，不要任何其他文字。"
-  )
-  try:
-    response = model.invoke(prompt)
-    if hasattr(response, "content"):
-      answer = response.content
-    else:
-      answer = str(response)
-    answer = answer.strip().upper()
-  except Exception:
-    return False, "llm_error"
+    # 规则 3：超时
+    if elapsed_ms >= time_budget_ms:
+      return False, "timeout", ""
 
-  if "CONTINUE" in answer:
-    return True, "llm_continue"
-  return False, "llm_stop"
+    # 规则 4：结果已充分（>80 字符）
+    data_str = str(latest_tool_result.data) if latest_tool_result.data else ""
+    if len(data_str) > 80:
+      return False, "enough_information", ""
+
+    # 规则 5：LLM 兜底（核心改动在这段）
+    prompt = (
+      f"用户问题：{question}\n"
+      f"工具返回内容：{data_str[:500]}\n\n"
+      f"以上信息是否足够回答用户问题？\n"
+      f"如果足够，只回复 STOP。\n"
+      f"如果还需要更多信息，只回复 CONTINUE|<改写后的更具体查询>。\n"
+      f"不要解释，不要任何其他文字。"
+    )
+    answer = invoke_llm_safe(           # 裸 invoke + try 换成 safe 版
+      [HumanMessage(content=prompt)],
+      model=model,
+      fallback="",                      # 默认 fallback 非空，后续原因会被记成“LLM说停”，所以置空是为了将原因如实记成“LLM出错”
+    ).strip()
+
+    if not answer:
+      return False, "llm_error", ""
+
+    if "CONTINUE" in answer.upper():    # 用 .upper() 判断关键词（临时）
+      # ← 坑：切 "|" 必须用原始 answer，不能用 .upper() 之后的（会把英文改写全变大写）
+      next_query = answer.split("|", 1)[1].strip() if "|" in answer else ""
+      return True, "llm_continue", next_query or question   # 没给改写就回退原问题
+
+    # try:
+    #   response = model.invoke(prompt)
+    #   if hasattr(response, "content"):
+    #     answer = response.content
+    #   else:
+    #     answer = str(response)
+    #   answer = answer.strip().upper()
+    # except Exception:
+    #   return False, "llm_error"
+
+    # if "CONTINUE" in answer:
+    #   return True, "llm_continue"
+    return False, "llm_stop", ""
 
 
 # ── Harness H1：BOUND 分类 → check_bound 用的动作描述 ──────────
-# NEVER_DO 黑名单里有「发送HTTP请求」，NETWORK 工具必须用「网络搜索」绕过
 BOUND_ACTION_MAP: dict[str, str] = {
     "READ_ONLY": "读取数据",
     "NETWORK": "网络搜索",
@@ -176,6 +192,8 @@ def tool_execute(state: MainState) -> dict:
     target_tool = state.get(StateField.TARGET_TOOL, "")
     question = state.get(StateField.USER_QUESTION, "")
     session_id = state.get(StateField.SESSION_ID, "")
+
+    question_for_tool = question      # 本轮实际发给工具的问题
 
     # H2：从 State 取 trace_id（invoke 前由 _invoke_with_trace 写入）
     trace_id = state.get(StateField.TRACE_ID, "")
@@ -207,8 +225,9 @@ def tool_execute(state: MainState) -> dict:
         # 把分类映射成 action 描述；NETWORK →「网络搜索」，不会命中 NEVER_DO
         action_desc = BOUND_ACTION_MAP.get(bound_category, "未知操作")
         action = f"调用工具:{target_tool} {action_desc}"
-        # target 用用户问题；若问题里含 .env 等危险路径模式会被 DANGER_ZONES 拦截
-        allowed, reason = check_bound(action, question)
+        # target 用用户问题；DANGER_ZONES 只拦「路径形态」的引用（如 /etc/passwd、.env），
+        # 不会误拦正常提问（如「config.env 怎么配置」）
+        allowed, reason = check_bound(action, question_for_tool)    # 传给 check_bound 的 target 改成循环变量
 
         # H2：记录安检结果（无论通过与否）
         if trace_id:
@@ -246,7 +265,7 @@ def tool_execute(state: MainState) -> dict:
         tool_func = get_tool(target_tool)           # 从注册表拿函数
         ctx = ToolContext(session_id=session_id)    # 构造调用上下文
         # 执行**取出来的那个函数**
-        result = tool_func(ctx, question)           # 执行！result 是 ToolResult
+        result = tool_func(ctx, question_for_tool)           # 执行！result 是 ToolResult
       except Exception as e:
         result = ToolResult(success=False, data="", error=str(e))
       
@@ -273,15 +292,15 @@ def tool_execute(state: MainState) -> dict:
 
       # 第 5.5 步：token 软预算（每轮估算 question + data 字符数）
       data_str = str(result.data) if result.data else ""
-      token_budget_used_estimate += len(question) + len(data_str)
+      token_budget_used_estimate += len(question_for_tool) + len(data_str)
       if token_budget_used_estimate >= token_budget_limit:
         loop_stop_reason = "budget_exceeded"
         break
 
       # —— 第 6 步：判断是否继续 ——
       total_elapsed = int((time.monotonic() - node_t0) * 1000)
-      should_continue, reason = _should_continue_by_observation(
-        question=question,
+      should_continue, reason, next_query = _should_continue_by_observation(
+        question=question,          # 这里仍传原问题
         latest_tool_result=result,
         turn_count=turn_count,
         max_turns=max_turns,
@@ -293,6 +312,7 @@ def tool_execute(state: MainState) -> dict:
       if not should_continue:       # 局部变量，while 循环要不要继续
         loop_stop_reason = reason
         break   # 不 return，统一走底部的返回值逻辑，包括 break 和 return
+      question_for_tool = next_query    # 继续时把改写查询带给下一轮
 
     if loop_stop_reason == "unknown":
       loop_stop_reason = "reach_max_turns"
@@ -388,7 +408,7 @@ def build_graph() -> CompiledStateGraph:
     return task_aggregate(state, get_llm())
 
   def load_context_node(state: MainState) -> dict:
-    """适配层：给 load_context 注入 model（历史摘要需要 LLM）。"""
+    """适配层：给 load_context 注入 model（保留签名；节点内部已不调 LLM）。"""
     return load_context(state, get_llm())
   '''
   LangGraph 注册节点时，只认这种函数：

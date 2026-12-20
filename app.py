@@ -31,7 +31,8 @@ from rag.retrieval.vector_retriever import VectorRetriever
 from rag.retrieval.bm25 import BM25Index
 from rag.retrieval.rrf_fusion import RRFFusion
 from rag.storage.vector_store import MilvusVectorStore
-from fastapi import UploadFile, File, Form  # 文件上传
+from fastapi import HTTPException, UploadFile, File, Form  # 文件上传
+from fastapi.concurrency import run_in_threadpool        # 把同步重活丢线程池，避免阻塞事件循环
 
 # Agent Graph运行入口——P1 的核心：/chat/graph 调这个函数，不再直调 DeepSeek
 from agent.main_graph import run_graph, run_graph_debug
@@ -41,6 +42,8 @@ from agent.tools.base import ToolResult
 # 阶段 7.3：健康检查 + Trace 指标（供 /api/health、/api/metrics、/monitor 使用）
 from agent.health import get_health_status
 from agent.metrics import get_metrics_summary
+
+import threading
 
 
 # ── 环境变量 & OpenAI 客户端 ─────────────────────────────────────────────
@@ -408,65 +411,73 @@ async def generate_graph_stream_response(session_id: str, question: str):
 
 _rag_service: RagService | None = None      # 知识检索：接收查询、混合检索、重排、LLM生成。加载BM25索引、BGE、重排模型等
 _indexer: DocumentIndexer | None = None     # 文档摄入：解析、分块、向量化、存入；rag离线。连接Milvus、MinIO、加载嵌入模型
+_rag_lock = threading.Lock()                # 只给初始化用的锁
+_indexer_lock = threading.Lock()            # 索引器初始化锁（并发上传时只初始化一份）
 
 def get_rag_service() -> RagService:
     """懒加载 Ragservice（首次调用时从Milvus 构建 BM25 + 加载 BGE 模型"""
     global _rag_service
-    if _rag_service is not None:
+    if _rag_service is not None:    # 第一次检查：已有实例 → 什么都不做，直接返回
         return _rag_service
-
-    print("[RAG] 正在初始化 RAG 服务...")
-    vs = MilvusVectorStore()        # 向量存储实例：将文档向量数据存入Milvus
-    emb = EmbeddingService()        # 嵌入服务实例
-
-    # 从 Milvus 读全量 child_chunks 构建 BM25。
-    # - 所有文档的文本内容都已经存在 Milvus 里了（在 MILVUS_CHILD_COLLECTION 这个集合中）
-    # - BM25 需要什么？需要所有文档的文本。既然文本已经在 Milvus 里了，那就直接从 Milvus 读出来，不用再单独存一份。
-    bm25 = BM25Index(language="zh")
-    try:
-        # 从Milvus的子块集合中查出所有chunk（文本内容）
-        all_chunks = vs.client.query(
-            collection_name = Config.MILVUS_CHILD_COLLECTION,
-            filter=f'embedding_model == "{Config.get_embedding_model_name()}"',
-            output_fields=["child_id", "content"],
-            limit=2000,
-        )
-        # all_chunks = [
-        #     {"child_id": "chunk_001", "content": "DeepSeek API 是一个..."},
-        #     {"child_id": "chunk_002", "content": "向量检索的原理是..."},
-        #     # ... 最多 2000 条
-        # ]
-
-        # 建立关键词索引，搜“关键词”得到包含“关键词”的chunk
-        if all_chunks:
-            bm25.build_index(
-                [c["content"] for c in all_chunks],
-                [c["child_id"] for c in all_chunks],
-            )
-            print(f"[RAG] BM25 索引已从 Milvus 构建完成，包含 {len(all_chunks)} 个文档")
-        else:
-            print("[RAG] Milvus 中暂无数据，无法构建 BM25 索引")
-        
-    except Exception as e:
-        print(f"[RAG] 从 Milvus 构建 BM25 索引时出错：{e}")
     
-    retriever = VectorRetriever(emb, vs)
-    rrf = RRFFusion(k=60)
-    _rag_service = RagService(
-        bm25_index=bm25,             # 有状态索引，建立好后保存在内存中
-        vector_retriever=retriever,  # 无状态索引，milvus已经存好内容了，只需要搜索
-        rrf_fusion=rrf,
-    )
-    print("[RAG] RAG 服务初始化完成")
+    with _rag_lock:                 # 没有实例 → 排队、检查、初始化 -> 抢锁，只让一个线程进去初始化
+        if _rag_service is None:    # 第二次检查：等锁时可能别人造好了，再确认一次
+            print("[RAG] 正在初始化 RAG 服务...")
+            vs = MilvusVectorStore()        # 向量存储实例：将文档向量数据存入Milvus
+            emb = EmbeddingService()        # 嵌入服务实例
+
+            # 从 Milvus 读全量 child_chunks 构建 BM25。
+            # - 所有文档的文本内容都已经存在 Milvus 里了（在 MILVUS_CHILD_COLLECTION 这个集合中）
+            # - BM25 需要什么？需要所有文档的文本。既然文本已经在 Milvus 里了，那就直接从 Milvus 读出来，不用再单独存一份。
+            bm25 = BM25Index(language="zh")
+            try:
+                # 从Milvus的子块集合中查出所有chunk（文本内容）
+                # 用 query_all 分批拉全量：固定 limit=2000 会把超过 2000 的子块静默截断
+                all_chunks = vs.query_all(
+                    collection_name=Config.MILVUS_CHILD_COLLECTION,
+                    filter_expr=f'embedding_model == "{Config.get_embedding_model_name()}"',
+                    output_fields=["child_id", "content"],
+                )
+                # all_chunks = [
+                #     {"child_id": "chunk_001", "content": "DeepSeek API 是一个..."},
+                #     {"child_id": "chunk_002", "content": "向量检索的原理是..."},
+                #     # ... 最多 2000 条
+                # ]
+
+                # 建立关键词索引，搜“关键词”得到包含“关键词”的chunk
+                if all_chunks:
+                    bm25.build_index(
+                        [c["content"] for c in all_chunks],
+                        [c["child_id"] for c in all_chunks],
+                    )
+                    print(f"[RAG] BM25 索引已从 Milvus 构建完成，包含 {len(all_chunks)} 个文档")
+                else:
+                    print("[RAG] Milvus 中暂无数据，无法构建 BM25 索引")
+
+            except Exception as e:
+                print(f"[RAG] 从 Milvus 构建 BM25 索引时出错：{e}")
+
+            retriever = VectorRetriever(emb, vs)
+            rrf = RRFFusion(k=60)
+            _rag_service = RagService(
+                bm25_index=bm25,             # 有状态索引，建立好后保存在内存中
+                vector_retriever=retriever,  # 无状态索引，milvus已经存好内容了，只需要搜索
+                rrf_fusion=rrf,
+            )
+            print("[RAG] RAG 服务初始化完成")
+
     return _rag_service
 
 # 上传文档时调用
 def get_indexer() -> DocumentIndexer:
-    """懒加载 Indexer（首次调用时连接 Milvus、MinIO、加载嵌入模型）"""
+    """懒加载 Indexer（双检锁，防止并发上传时重复初始化多份连接/模型）"""
     global _indexer
-    if _indexer is None:
-        _indexer = DocumentIndexer()    # 内部初始化了parser、embedder、vector_store、minio
-        print("[RAG] 索引器初始化完成")
+    if _indexer is not None:
+        return _indexer
+    with _indexer_lock:
+        if _indexer is None:
+            _indexer = DocumentIndexer()    # 内部初始化了parser、embedder、vector_store、minio
+            print("[RAG] 索引器初始化完成")
     return _indexer
 
 def update_bm25_after_uploads(chunks_text: list[str], chunk_ids: list[str]) -> None:
@@ -670,6 +681,23 @@ def get_messages(session_id: str):
     return messages_list
 
 
+def _increment_bm25_for_document(object_key: str) -> None:
+    """把刚上传文档的子块加入内存 BM25 索引（同步函数，由线程池调用）。"""
+    if _rag_service is None:
+        return
+    vs = _rag_service.vector_retriever.vector_store
+    child_chunks = vs.query_all(
+        collection_name=Config.MILVUS_CHILD_COLLECTION,
+        filter_expr=f"doc_path_name == {json.dumps(object_key)}",
+        output_fields=["child_id", "content"],
+    )
+    if child_chunks:
+        update_bm25_after_uploads(
+            [c["content"] for c in child_chunks],
+            [c["child_id"] for c in child_chunks],
+        )
+
+
 @app.post("/api/documents/upload")
 async def upload_document(file: UploadFile = File(...)):
     """
@@ -678,44 +706,44 @@ async def upload_document(file: UploadFile = File(...)):
     请求格式：multipart/form-data，字段名 file
     响应：DocumentInfo（含 object_key、file_md5、父子块数量等）
     """
-    # 1. 读取上传文件的全部字节
+    # 1. 读取上传文件的全部字节，并校验空文件 / 大小上限
     file_data = await file.read()
+    if not file_data:
+        raise HTTPException(status_code=400, detail="上传的文件是空的")
+    if len(file_data) > Config.MAX_FILE_SIZE:
+        limit_mb = Config.MAX_FILE_SIZE // 1024 // 1024
+        raise HTTPException(status_code=413, detail=f"文件太大，最大支持 {limit_mb} MB")
 
     # 2. 调用索引器：解析 → 分块 → 向量化 → MinIO + Milvus 双写
-    indexer = get_indexer()
-    result = indexer.index_document(file_data, file.filename)
+    #    这是同步重活（解析 + embedding 网络调用 + 写库），必须丢线程池执行，
+    #    否则会卡住事件循环，让正在进行的聊天 SSE 全部停住
+    indexer = await run_in_threadpool(get_indexer)
+    try:
+        result = await run_in_threadpool(indexer.index_document, file_data, file.filename)
+    except ValueError as e:
+        # 不支持的文件类型 / 解析后内容为空 → 返回 400 让前端展示具体原因
+        raise HTTPException(status_code=400, detail=str(e))
 
     # 跳过已存在的文件（内容相同的文件不做重复处理）
     if result["status"] == "skipped":
         return result
 
-    # 3. 保存文档元数据到 SQLite（前端文档列表用）
-    doc_id = db.save_document(
-        filename=file.filename,
-        file_type=result["file_type"],
-        file_size=len(file_data),
-        object_key=result["object_key"],
-        file_md5=result["file_md5"],
-        parent_count=result["parent_count"],
-        child_count=result["child_count"],
+    # 3. 保存/更新文档元数据到 PostgreSQL（同名文件更新时走 UPSERT）
+    doc_id = await run_in_threadpool(
+        db.save_document,
+        file.filename,
+        result["file_type"],
+        len(file_data),
+        result["object_key"],
+        result["file_md5"],
+        result["parent_count"],
+        result["child_count"],
     )
 
-    # 4. 如果 RAG 服务已初始化，增量更新 BM25 索引
-    #    复用 _rag_service 内部的 vector_store，不重复 new MilvusVectorStore()
+    # 4. 如果 RAG 服务已初始化，增量更新 BM25 索引（重建分词同样丢线程池）
     if _rag_service is not None:
         try:
-            vs = _rag_service.vector_retriever.vector_store
-            child_chunks = vs.client.query(
-                collection_name=Config.MILVUS_CHILD_COLLECTION,
-                filter=f'doc_path_name == "{result["object_key"]}"',
-                output_fields=["child_id", "content"],
-                limit=10000,
-            )
-            if child_chunks:
-                update_bm25_after_uploads(
-                    [c["content"] for c in child_chunks],
-                    [c["child_id"] for c in child_chunks],
-                )
+            await run_in_threadpool(_increment_bm25_for_document, result["object_key"])
         except Exception as e:
             print(f"[RAG] 上传后 BM25 更新失败（不影响上传本身）: {e}")
 
@@ -747,8 +775,15 @@ async def delete_document(object_key: str):
     DELETE /api/documents/{object_key}：删除指定文档（三存储清理）
 
     :path 转换器让 object_key 里的 / 不被 FastAPI 当成路由分隔符截断。
+    删除涉及 Milvus/MinIO 同步调用和 BM25 全量重建，丢线程池执行避免阻塞事件循环。
+    """
+    return await run_in_threadpool(_delete_document_sync, object_key)
 
-    删除顺序（重要！）：① BM25 先移除 → ② MinIO+Milvus 删 → ③ SQLite 删
+
+def _delete_document_sync(object_key: str) -> dict:
+    """删除文档的三存储清理（同步逻辑）。
+
+    删除顺序（重要！）：① BM25 先移除 → ② MinIO+Milvus 删 → ③ PG 删
     为什么 BM25 要在 Milvus 删除之前？因为 remove_by_doc_ids 不依赖 Milvus，
     但如果先删 Milvus 再删 BM25，中间出错了 BM25 里还留着脏数据。
     """
@@ -758,11 +793,10 @@ async def delete_document(object_key: str):
         try:
             vs = _rag_service.vector_retriever.vector_store
             # 在 Milvus 删除之前查出该文档的所有 child_id
-            child_chunks = vs.client.query(
+            child_chunks = vs.query_all(
                 collection_name=Config.MILVUS_CHILD_COLLECTION,
-                filter=f'doc_path_name == "{object_key}"',
+                filter_expr=f"doc_path_name == {json.dumps(object_key)}",
                 output_fields=["child_id"],
-                limit=10000,
             )
             child_ids_to_remove = [c["child_id"] for c in child_chunks]
             if child_ids_to_remove:
@@ -775,7 +809,7 @@ async def delete_document(object_key: str):
     indexer = get_indexer()
     delete_result = indexer.delete_document(object_key)
 
-    # ③ 从 SQLite 删除元数据
+    # ③ 从 PostgreSQL 删除元数据
     db_deleted = db.delete_document_by_key(object_key)
 
     return {

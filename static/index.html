@@ -408,6 +408,15 @@
             padding: 0 4px;
         }
 
+        /* 流式回复中途出错时追加的错误提示（红色，区别于正常正文） */
+        .stream-error {
+            color: #c0392b;
+            font-size: 13px;
+            margin-top: 6px;
+            padding-top: 6px;
+            border-top: 1px dashed #e0b4ae;
+        }
+
         /* 空状态提示：没有消息时居中显示 */
         .empty-state {
             flex: 1;
@@ -1462,8 +1471,14 @@
             });
 
             if (!response.ok) {
+                // 后端用 HTTPException 返回 {"detail": "..."}，解析出可读原因
                 const errText = await response.text();
-                throw new Error(errText || "HTTP " + response.status);
+                let msg = errText || ("HTTP " + response.status);
+                try {
+                    const j = JSON.parse(errText);
+                    if (j.detail) msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+                } catch (e) { /* 非 JSON 响应，保留原文 */ }
+                throw new Error(msg);
             }
 
             const result = await response.json();
@@ -1574,8 +1589,14 @@
                 );
 
                 if (!response.ok) {
+                    // 后端用 HTTPException 返回 {"detail": "..."}，解析出可读原因
                     const errText = await response.text();
-                    throw new Error(errText || "HTTP " + response.status);
+                    let msg = errText || ("HTTP " + response.status);
+                    try {
+                        const j = JSON.parse(errText);
+                        if (j.detail) msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+                    } catch (e) { /* 非 JSON 响应，保留原文 */ }
+                    throw new Error(msg);
                 }
 
                 const result = await response.json();
@@ -1849,6 +1870,11 @@
             // 🆕 解构时多了 wrapper，用于 RAG 模式下插入来源卡片
             const { wrapper, bubble, timeDiv } = createStreamingAssistantBubble();
 
+            // 为什么放在 try 外面：catch 块要读它；若在 try 内用 let 声明，
+            // catch 里访问会抛 ReferenceError（catch 自己再崩 → 按钮永远停在「思考中」）
+            let accumulated = "";   // 累积的完整回复文本（用于显示和出错时保留已收到内容）
+            let isServerError = false;  // 区分「服务端 error 事件」和「网络/解析错误」
+
             try {
                 // ---- 11.6 调用后端 POST /chat（流式） ----
                 // 🆕 请求体增加 use_rag 字段，后端据此走 RAG 或普通聊天管线
@@ -1874,7 +1900,6 @@
                 const decoder = new TextDecoder();
 
                 let buffer = "";        // 缓冲区：存放跨 chunk 的不完整行
-                let accumulated = "";   // 累积的完整回复文本（用于显示）
                 let sourcesShown = false;  // 🆕 标记来源卡片是否已显示（避免重复）
                 let agentMetaShown = false;  // 智能体模式徽章是否已显示
                 let planShown = false;       // 规划步骤卡片是否已显示
@@ -1894,6 +1919,8 @@
                             const data = JSON.parse(line.slice(6));
 
                             if (data.error) {
+                                // 后端主动推的 error 事件（如 RAG 服务异常），和网络断流区分开
+                                isServerError = true;
                                 throw new Error(data.error);
                             }
 
@@ -1954,11 +1981,17 @@
                 updateChatHeader();
 
             } catch (error) {
-                // 网络挂了 / 服务器崩了 / 流中断：在气泡里显示错误信息
+                // 服务端 error 事件 / 网络挂了 / 流中断：在气泡里显示错误信息
+                const prefix = isServerError ? "服务出错：" : "网络错误：";
                 if (accumulated) {
-                    bubble.textContent = accumulated + "\n\n[流中断：" + error.message + "]";
+                    // 已经收到的内容保留渲染，错误提示追加在下面
+                    bubble.innerHTML = renderMarkdown(accumulated);
+                    const errLine = document.createElement("div");
+                    errLine.className = "stream-error";
+                    errLine.textContent = prefix + error.message;
+                    bubble.appendChild(errLine);
                 } else {
-                    bubble.textContent = "网络错误：" + error.message;
+                    bubble.textContent = prefix + error.message;
                 }
                 timeDiv.textContent = "";
             }

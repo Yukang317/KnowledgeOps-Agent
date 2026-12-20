@@ -29,6 +29,10 @@ from pymilvus import MilvusClient
 
 from rag.config import Config
 
+import urllib3      # Minio 没有 timeout 参数，要自己给它塞一个带超时的 http_client
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+
+
 
 def _elapsed_ms(t0: float) -> int:
     """把 monotonic 起点转成毫秒耗时。"""
@@ -95,7 +99,7 @@ def check_milvus() -> dict[str, Any]:
         uri = f"http://{Config.MILVUS_HOST}:{Config.MILVUS_PORT}"
         # MilvusClient 通过 HTTP 协议连 Milvus（不是 gRPC，更简单）
         # db_name：Milvus 里的"数据库"概念，类似 PG 的 database
-        client = MilvusClient(uri=uri, db_name=Config.MILVUS_DB_NAME)
+        client = MilvusClient(uri=uri, db_name=Config.MILVUS_DB_NAME, timeout=5)
         # list_collections() 列出所有 Collection
         # Collection ≈ 数据库里的"表"，每个 Collection 存一组向量
         # 这个操作很轻量，不涉及搜索，适合健康检查
@@ -121,7 +125,13 @@ def check_minio() -> dict[str, Any]:
     RAG 服务从 MinIO 取文件 → 解析文本 → 分块 → 向量化 → 存入 Milvus。
     """
     t0 = time.monotonic()
+
     try:
+        http_client = urllib3.PoolManager(          # 管理连接池的 HTTP 客户端。同域名复用 TCP 连接，不用每次都握手
+            timeout=urllib3.Timeout(connect=3.0, read=5.0),     # 给所有请求设默认超时。TCP 连接最多等 3 秒（对应 PG 的 connect_timeout=3）；read=5.0：连上后等服务器回数据最多 5 秒
+            retries=False,                          # 关掉自动重试，Retry(0)
+        )
+
         # 创建 MinIO 客户端
         # endpoint 格式通常为 "host:port"
         # secure=False 表示用 HTTP 而非 HTTPS（内网环境不需要加密）
@@ -130,6 +140,7 @@ def check_minio() -> dict[str, Any]:
             access_key=Config.MINIO_ACCESS_KEY,     # MinIO 的用户名
             secret_key=Config.MINIO_SECRET_KEY,     # MinIO 的密码
             secure=Config.MINIO_SECURE,             # 是否 HTTPS
+            http_client=http_client,
         )
         # bucket_exists：检查指定的 bucket（桶）是否存在
         # bucket 类似"文件夹"或"命名空间"，所有文件都存在某个 bucket 里
@@ -162,7 +173,7 @@ def check_llm() -> dict[str, Any]:
     try:
         # 创建 OpenAI 协议的客户端，但 base_url 指向 DeepSeek 的服务器
         # api_key 只是为了通过认证，不会真的花钱
-        client = OpenAI(api_key=Config.LLM_API_KEY, base_url=Config.LLM_BASE_URL)
+        client = OpenAI(api_key=Config.LLM_API_KEY, base_url=Config.LLM_BASE_URL, timeout=5.0, max_retries=0)   # max_retries=0：健康检查不等重试，失败就报红
         # models.list()：问 API "你支持哪些模型？"
         # 这是最轻的探测方式，不消耗 token，不会产生费用
         models = client.models.list()
@@ -210,6 +221,8 @@ def check_embedding() -> dict[str, Any]:
             client = OpenAI(
                 api_key=Config.EMBEDDING_API_KEY,
                 base_url=Config.EMBEDDING_API_BASE,
+                timeout=5.0,
+                max_retries=0
             )
             # 真调一次 embedding：把 "health" 这个单词转成向量
             # 这能验证 API Key 有效、模型名正确、API 能正常响应
@@ -246,6 +259,19 @@ def check_embedding() -> dict[str, Any]:
 
 # ── 统一入口（app.py 调用这个函数）──────────────────────────────────
 
+CHECK_TIMEOUT_SEC = 8   # 整个健康检查最多等待秒数（全局 deadline）
+
+# 检查项名 → 检查函数（函数对象，调用时再加括号）
+CHECKS = {
+    "postgresql": check_postgresql,
+    "milvus": check_milvus,
+    "minio": check_minio,
+    "llm": check_llm,
+    "embedding": check_embedding,
+}
+
+
+
 def get_health_status() -> dict[str, Any]:
     """运行全部 5 项依赖检查，组装成健康检查总结果。
     
@@ -273,21 +299,60 @@ def get_health_status() -> dict[str, Any]:
       - status = "ok"     → 全部 5 项都通过，系统完全健康
       - status = "degraded" → 至少一项失败，系统部分功能受限但不一定完全挂
     """
-    # 同时调 5 个检查函数（注意这里不是并行，是一个接一个串行执行）
-    # 总耗时 ≈ 5 项耗时之和（每项几毫秒到一百多毫秒，总共 < 1 秒）
-    checks = {
-        "postgresql": check_postgresql(),
-        "milvus": check_milvus(),
-        "minio": check_minio(),
-        "llm": check_llm(),
-        "embedding": check_embedding(),
-    }
-    # 全部成功才标 "ok"，否则标 "degraded"
+    executor = ThreadPoolExecutor(max_workers=5)
+    checks: dict[str, Any] = {}
+    try:
+        # executor.submit(fn)把拿到的函数 fn 交给线程池执行 → 立刻返回一个 Future（取餐号）。
+        futures = {name: executor.submit(fn) for name, fn in CHECKS.items()}    # 字典的 .items() 把「键值对」一条条拿出来，每个元素是一个二元组 (key, value)：
+        # 不管 5 个检查有多慢，get_health_status() 总共最多等 8 秒
+        deadline = time.monotonic() + CHECK_TIMEOUT_SEC     # time.monotonic() 是秒表读数——返回当前时间的秒数（浮点数），只保证一直往前走，不会因为系统时间被改而跳回过去。eg：这一刻 100.0，0.5s后读出来 100.5
+        for name, fut in futures.items():   # 遍历二元组并解包
+            remaining = max(0.0, deadline - time.monotonic())   # 离 deadline 还剩几秒
+            try:
+                checks[name] = fut.result(timeout=remaining)     # 等这个结果，最多等 remaining 秒
+            except FutureTimeout:
+                checks[name] = _result(
+                    False,
+                    int(CHECK_TIMEOUT_SEC * 1000),
+                    f"检查超时（>{CHECK_TIMEOUT_SEC}s）",
+                )
+            except Exception as e:
+                checks[name] = _result(False, 0, f"检查失败: {e}")
+    finally:
+        executor.shutdown(wait=False)
+    
     all_ok = all(c.get("ok") for c in checks.values())
     return {
         "status": "ok" if all_ok else "degraded",
-        # datetime.now(timezone.utc) 取当前 UTC 时间，isoformat() 转成标准格式
-        # 前端可以根据这个时间判断数据有多"新鲜"
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "checks": checks,
     }
+
+
+
+
+
+
+
+
+
+
+
+    # 同时调 5 个检查函数（注意这里不是并行，是一个接一个串行执行）
+    # 总耗时 ≈ 5 项耗时之和（每项几毫秒到一百多毫秒，总共 < 1 秒）
+    # checks = {
+    #     "postgresql": check_postgresql(),
+    #     "milvus": check_milvus(),
+    #     "minio": check_minio(),
+    #     "llm": check_llm(),
+    #     "embedding": check_embedding(),
+    # }
+    # # 全部成功才标 "ok"，否则标 "degraded"
+    # all_ok = all(c.get("ok") for c in checks.values())
+    # return {
+    #     "status": "ok" if all_ok else "degraded",
+    #     # datetime.now(timezone.utc) 取当前 UTC 时间，isoformat() 转成标准格式
+    #     # 前端可以根据这个时间判断数据有多"新鲜"
+    #     "generated_at": datetime.now(timezone.utc).isoformat(),
+    #     "checks": checks,
+    # }

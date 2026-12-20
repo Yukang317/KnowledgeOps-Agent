@@ -5,12 +5,11 @@
 
 数据流位置：
   load_context（Graph 入口）
-    → 读本模块的 get_context_budget() 决定 memory / history 各分多少字符
-    → 把裁剪后的 history_messages、memory_context 写入 State
+    → 历史消息与 MEMORY.md 均全额注入，不再按本模块预算裁剪
   tool_execute / task_step_executor（执行中）
     → 工具结果写入 State，体积可能很大
   result_synthesis / task_aggregate（合成时）
-    → 可调用 get_tool_result_budget() 限制塞进 prompt 的工具结果长度
+    → 可调用 get_tool_result_budget() 限制塞进 prompt 的工具结果长度（当前本模块的主要用途）
   memory_update（Graph 末尾）
     → merge 后若仍超 MAX_MEMORY_CHARS，走 LLM 摘要（在 memory_update.py，不在本文件）
 """
@@ -23,8 +22,9 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 # ── 常量 ──────────────────────────────────────────────────────
 
-# 三区合计字符上限（约 1500 token，预留给 system prompt + 用户问题 + 模型回复）
-DEFAULT_TOTAL_CHAR_BUDGET: int = 6000
+# 三区合计字符上限（现主要约束「工具结果」区：历史/记忆已改为全额注入，不再按此预算裁剪）
+# 60000 字符 ≈ 4 万 token 量级，相对模型窗口仍留足余量
+DEFAULT_TOTAL_CHAR_BUDGET: int = 60000
 
 # 各模式三区占比（memory + history + tool = 1.0）
 # - default：普通 chat / 单工具，历史对话最重要

@@ -22,6 +22,7 @@ from agent.state import MainState, StateField
 from agent.tools.base import ToolResult
 from agent.trace import trace_inspire_converge
 from db import save_message
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,7 @@ def generate_inspire_response(
         HumanMessage(content=user_content),
     ]
 
-    response = model.invoke(messages)
+    response = invoke_llm(messages, model=model)
     answer = response.content if hasattr(response, "content") else str(response)
     return answer.strip() if isinstance(answer, str) else str(answer).strip()
 
@@ -177,7 +178,7 @@ def check_evidence_gate(
     )
 
     try:
-        response = model.invoke(prompt)
+        response = invoke_llm(prompt, model=model)
         raw = response.content if hasattr(response, "content") else str(response)
         raw = raw if isinstance(raw, str) else str(raw)
         raw = raw.strip()

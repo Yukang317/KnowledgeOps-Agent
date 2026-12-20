@@ -467,6 +467,46 @@ class MilvusVectorStore:
 
 
 
+    def query_all(
+        self,
+        collection_name: str,
+        filter_expr: str = "",
+        output_fields: Optional[List[str]] = None,
+        batch_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """按主键游标分批拉取全量匹配行（不受单次 query limit 上限截断）。
+
+        为什么不直接 client.query(limit=2000)：Milvus 单次 query 有上限，
+        超过部分会被静默丢弃 —— 构建 BM25 时只拿到前 2000 个 chunk，
+        后面的 chunk 关键词检索永远搜不到。query_iterator 内部用主键游标
+        一批一批往下翻，数据再多也能拿全。
+
+        Args:
+            collection_name: 集合名
+            filter_expr: 过滤表达式，空字符串表示不筛选
+            output_fields: 要返回的字段列表
+            batch_size: 每批拉取的行数
+
+        Returns:
+            全量匹配行的列表
+        """
+        rows: List[Dict[str, Any]] = []
+        iterator = self.client.query_iterator(
+            collection_name=collection_name,
+            batch_size=batch_size,
+            filter=filter_expr or "",
+            output_fields=output_fields,
+        )
+        try:
+            while True:
+                batch = iterator.next()
+                if not batch:
+                    break
+                rows.extend(batch)
+        finally:
+            iterator.close()
+        return rows
+
     # ═══════════════════════════════════════════════════════════════
     # 文档删除与检查
     # ═══════════════════════════════════════════════════════════════
@@ -553,10 +593,10 @@ class MilvusVectorStore:
         #    注意 limit 可能受限，数据量大时需要分页或增大 limit
         # 2. 组装成 {row["doc_path_name"]: row["doc_md5"]} 字典
         # 3. 返回字典
-        results = self.client.query(
+        # 用 query_all 分批取全量（一个文档有多个父块，limit=1000 行会漏掉后续文档）
+        results = self.query_all(
             collection_name=Config.MILVUS_PARENT_COLLECTION,
             output_fields=["doc_path_name", "doc_md5"],
-            limit=1000,  # 假设一次查询 1000 条足够
         )
         return {row["doc_path_name"]: row["doc_md5"] for row in results}
 

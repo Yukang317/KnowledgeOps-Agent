@@ -282,6 +282,9 @@ def save_document(
     写入一条文档记录，返回自增 ID。
 
     PG 中使用 RETURNING id 获取自增主键（替代 SQLite 的 cursor.lastrowid）。
+    使用 UPSERT：同名文件内容更新（indexer 走 updated 分支）时 object_key
+    已存在，直接 INSERT 会撞 UNIQUE 约束让整个上传接口 500，所以这里改成
+    冲突时更新元数据。
     """
     conn = _get_conn()
     try:
@@ -291,6 +294,14 @@ def save_document(
                 INSERT INTO documents
                     (filename, file_type, file_size, object_key, file_md5, parent_count, child_count)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (object_key) DO UPDATE SET
+                    filename     = EXCLUDED.filename,
+                    file_type    = EXCLUDED.file_type,
+                    file_size    = EXCLUDED.file_size,
+                    file_md5     = EXCLUDED.file_md5,
+                    parent_count = EXCLUDED.parent_count,
+                    child_count  = EXCLUDED.child_count,
+                    created_at   = CURRENT_TIMESTAMP
                 RETURNING id
                 """,
                 (filename, file_type, file_size, object_key, file_md5, parent_count, child_count),

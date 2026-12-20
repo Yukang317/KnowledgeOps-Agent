@@ -77,9 +77,9 @@ class PDFParser(DocumentParser):
         import pymupdf4llm
         # 文件关闭时自动删除，后缀.pdf。
         tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp.close()   # 只借它生成一个唯一文件名，句柄立刻关掉，避免泄漏
+        tmp_path = Path(tmp.name)
         try:
-            # NamedTemporaryFile 返回的对象有.name 属性（文件路径字符串），用 Path(tmp.name) 包装后就能用 Path 的所有方法
-            tmp_path = Path(tmp.name)
             # 内部会 open("wb") → write → close，一行搞定
             tmp_path.write_bytes(data)
 

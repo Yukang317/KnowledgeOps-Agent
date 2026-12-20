@@ -39,7 +39,6 @@ TOOLS: dict[str, dict] = {
             "适合跨领域类比、学术检索、发散思考。需要 EXA_API_KEY"
         ),
         # ★ H1 改动：外网搜索工具标记为 NETWORK
-        # 这样 tool_execute 会用「网络搜索」作为 action，而不是 NEVER_DO 里的「发送HTTP请求」
         "bound": BOUND_NETWORK,
         "skill_md": None,
     },

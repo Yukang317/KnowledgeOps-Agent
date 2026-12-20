@@ -20,6 +20,7 @@ from langchain_core.language_models import BaseChatModel
 from agent.state import MainState, StateField
 from agent.tools.registry import list_tools
 from agent.trace import trace_plan_created
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -165,9 +166,12 @@ def _parse_plan_json(
             if step:
                 cleaned.append(step)
         
-        # 解析成功且有有效步骤 -> 截断后返回
+        # 解析成功且有有效步骤 -> 截断后强制重编号 1..N （不信 LLM 给的 id）
         if cleaned:
-            return cleaned[:max_steps]
+            cleaned = cleaned[:max_steps]
+            for i, step in enumerate(cleaned, start=1):
+                step["step_id"] = i
+            return cleaned
     
     except (json.JSONDecodeError, ValueError, AttributeError) as e:
         logger.warning(f"规划 JSON 解析失败，使用兜底 plan: %s", e)
@@ -217,7 +221,7 @@ def generate_plan_steps(
 
     # 调用 LLM 生成步骤
     try:
-        response = model.invoke(prompt)
+        response = invoke_llm(prompt, model=model)
         raw = response.content if hasattr(response, "content") else str(response)
         raw = raw if isinstance(raw, str) else str(raw)
     

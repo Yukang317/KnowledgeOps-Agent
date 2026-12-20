@@ -213,6 +213,14 @@
             return resp.json();
         }
 
+        // HTML 转义：trace 里的 question_preview / error 来自用户输入或异常文本，
+        // 直接拼 innerHTML 会有存储型 XSS 风险
+        function esc(s) {
+            return String(s ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
         function fmtTime(iso) {
             if (!iso) return '—';
             try {
@@ -230,8 +238,8 @@
             return Object.entries(checks).map(([name, c]) => `
                 <div class="check-item">
                     <span class="dot ${c.ok ? 'dot-ok' : 'dot-fail'}"></span>
-                    <span class="check-name">${name}</span>
-                    <span class="check-msg">${c.message || ''}</span>
+                    <span class="check-name">${esc(name)}</span>
+                    <span class="check-msg">${esc(c.message || '')}</span>
                     <span class="check-latency">${c.latency_ms ?? '—'} ms</span>
                 </div>
             `).join('');
@@ -242,10 +250,10 @@
             const segs = Object.entries(dist).map(([k, v]) => {
                 const w = (v / total * 100).toFixed(1);
                 const color = INTENT_COLORS[k] || '#bdc3c7';
-                return `<div class="intent-seg" style="width:${w}%;background:${color}" title="${k}: ${v}"></div>`;
+                return `<div class="intent-seg" style="width:${w}%;background:${color}" title="${esc(k)}: ${esc(v)}"></div>`;
             }).join('');
             const legend = Object.entries(dist).map(([k, v]) =>
-                `<span style="margin-right:12px;font-size:12px"><span style="color:${INTENT_COLORS[k]||'#999'}">■</span> ${k} (${v})</span>`
+                `<span style="margin-right:12px;font-size:12px"><span style="color:${INTENT_COLORS[k]||'#999'}">■</span> ${esc(k)} (${esc(v)})</span>`
             ).join('');
             return `<div class="intent-bar">${segs}</div><div style="margin-top:8px">${legend}</div>`;
         }
@@ -255,11 +263,11 @@
             const rows = runs.map(r => `
                 <tr>
                     <td>${fmtTime(r.timestamp)}</td>
-                    <td>${r.intent || '—'}</td>
-                    <td>${r.target_tool || '—'}</td>
+                    <td>${esc(r.intent || '—')}</td>
+                    <td>${esc(r.target_tool || '—')}</td>
                     <td>${r.latency_ms ?? '—'} ms</td>
-                    <td>${r.error ? `<span class="error-text">${r.error.slice(0, 60)}</span>` : '✓'}</td>
-                    <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(r.question_preview||'').replace(/"/g,'')}">${r.question_preview || '—'}</td>
+                    <td>${r.error ? `<span class="error-text">${esc(r.error.slice(0, 60))}</span>` : '✓'}</td>
+                    <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.question_preview||'')}">${esc(r.question_preview || '—')}</td>
                 </tr>
             `).join('');
             return `<table>
@@ -294,7 +302,7 @@
                 ${renderRecentRuns(ov.recent_runs)}
 
                 <div class="section-title" style="margin-top:24px;font-size:12px;color:#95a5a6;border:none">
-                    trace: ${metrics.trace_log || ''} · ${metrics.event_count ?? 0} 条事件
+                    trace: ${esc(metrics.trace_log || '')} · ${metrics.event_count ?? 0} 条事件
                 </div>
             `;
         }

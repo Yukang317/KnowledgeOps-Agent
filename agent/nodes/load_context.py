@@ -4,11 +4,13 @@
 在 Graph 中作为第一个节点，为后续节点准备上下文数据。
 流：PG 加载最近 20 条历史消息 → 读取 MEMORY.md 文件 → 组装到 State。
 数据流（Graph 入口）：
-  State（含 session_id、上一轮 intent）
-    → get_context_budget() 按 intent 分配 memory/history 预算
-    → PG 拉全量历史 → 超 history 预算时：旧消息 LLM 摘要 + 保留最近 N 条原文
-    → 读 MEMORY.md → 未超限原样 / 超限走 truncate_memory（LLM 摘要，复用 memory_update）
+  State（含 session_id）
+    → PG 拉同一会话的全量历史（参考 Claude Code / Codex：会话内历史全额发给 LLM，不设小预算、不每轮摘要）
+    → 读 MEMORY.md 原样注入（体积由 memory_update 写盘时按 MAX_MEMORY_CHARS 控制）
     → 写回 history_messages + memory_context
+
+说明：本节点在读路径上不调 LLM。历史压缩留给未来的「用户主动 compact」功能；
+      下方 compress_history_with_llm / apply_history_budget 暂时保留供该功能复用。
 """
 
 from __future__ import annotations
@@ -21,20 +23,14 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from agent.context_budget import (
     format_messages_for_summary,            # 对消息列表做字符预算裁剪，返回新列表
-    get_context_budget,                     # 按 intent 分配 memory/history 预算
     messages_char_count,                    # 计算消息列表总字符数
-    normalize_budget_mode,                  # 根据 intent 规范化预算模式（"strict"/"loose"），每个模式给 memory / history / tool分配了不同比例
     select_recent_messages_within_budget,   # 在预算内选择最近的消息
     trim_to_char_budget,                    # 按字符数裁剪消息列表
 )
-from agent.nodes.memory_update import truncate_memory
+from agent.nodes.memory_update import MEMORY_PATH
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
 
-# ── 常量 ──────────────────────────────────────────────────────
-
-MEMORY_PATH: str = "/root/assistant/personal_assistant/memory/MEMORY.md"
-
-# 从 PG 最多拉多少条再做预算裁剪（比旧版 MAX_HISTORY=20 放宽，真正裁剪交给 budget）
-MAX_HISTORY_FETCH: int = 100
+# ── 常量（以下为手动 compact 功能预留）──────────────────────────
 
 # 被丢弃的旧消息总字符低于此阈值，不调 LLM 摘要（省 token）
 HISTORY_SUMMARIZE_MIN_CHARS: int = 400
@@ -114,7 +110,7 @@ def compress_history_with_llm(
     ]
 
     try:
-        response = model.invoke(messages)
+        response = invoke_llm(messages, model=model)
         raw = response.content if isinstance(response.content, str) else str(response.content)
         summary = raw.strip()
     except Exception:
@@ -196,53 +192,32 @@ def apply_history_budget(
 
 
 def load_context(state: MainState, model: BaseChatModel | None = None) -> dict:
-    """加载会话历史 + 用户画像，按 token 预算裁剪后写入 State。
+    """加载会话全部历史 + 完整 MEMORY.md 写入 State（读路径不调 LLM）。
 
-    LangGraph 的第一个节点。阶段 7.2 升级：
-      - 读上一轮 intent 决定预算模式（task 给工具结果留更多 room）
-      - MEMORY.md 未超限原样注入；超限复用 truncate_memory（LLM 摘要，不写盘）
-      - 历史超 budget 时 LLM 摘要旧消息 + 保留最近原文
+    参考 Claude Code / Codex：同一会话内的聊天历史全额交给 LLM，
+    不设小预算、不每轮摘要；压缩留给用户主动 compact（未来功能）。
+    MEMORY.md 整份注入，体积由 memory_update 写盘时按 MAX_MEMORY_CHARS 控制。
 
     Args:
-        state: MainState，至少含 session_id；可有上一轮 intent
-        model: 可选 LLM，由 main_graph 的 load_context_node 注入 get_llm()
+        state: MainState，至少含 session_id
+        model: 保留参数（main_graph 适配层仍注入 get_llm()，本节点已不使用）
 
     Returns:
         dict: {StateField.HISTORY_MESSAGES: [...], StateField.MEMORY_CONTEXT: "..."}
     """
     session_id = state.get(StateField.SESSION_ID, "")
 
-    # 1. 按上一轮 intent 分配三区预算（首轮无 intent → default）  history / memory / tool
-    mode = normalize_budget_mode(state.get(StateField.INTENT))
-    budget = get_context_budget(mode)
-
-    # 2. 从 PG 拉历史，转 LangChain 类型
+    # 1. 从 PG 拉全量历史，转 LangChain 类型（不截断、不摘要）
     all_pg = db_load_messages(session_id)         # list[dict]，按时间升序
-    if len(all_pg) > MAX_HISTORY_FETCH:
-        all_pg = all_pg[-MAX_HISTORY_FETCH:]
-    all_lc = _pg_dicts_to_langchain(all_pg)
+    langchain_messages = _pg_dicts_to_langchain(all_pg)
 
-    # 3. history 区：预算裁剪 + 可选 LLM 摘要
-    langchain_messages = apply_history_budget(
-        all_lc,                                       # LangChain 消息列表
-        history_budget=budget.history,                # history 区字符预算
-        model=model,                                  # 可选 LLM，由 main_graph 的 load_context_node 注入 get_llm()
-    )
-
-    # 4. memory 区：读完整 MEMORY.md；仅当塞进本轮 prompt 超 budget 时才压缩
-    #    复用 memory_update.truncate_memory（LLM 摘要 → 硬裁剪兜底），不修改磁盘文件
+    # 2. memory 区：读完整 MEMORY.md，原样注入
     memory_context = ""
     if os.path.exists(MEMORY_PATH):
         with open(MEMORY_PATH, "r", encoding="utf-8") as f:
-            memory_context = f.read()
+            memory_context = f.read().strip()
 
-    memory_context = truncate_memory(
-        memory_context,
-        max_chars=budget.memory,
-        model=model,
-    )
-
-    # 5. 返回部分 State 更新 — LangGraph 自动 merge
+    # 3. 返回部分 State 更新 — LangGraph 自动 merge
     return {
         StateField.HISTORY_MESSAGES: langchain_messages,
         StateField.MEMORY_CONTEXT: memory_context,

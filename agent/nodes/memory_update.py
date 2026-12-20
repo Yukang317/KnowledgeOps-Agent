@@ -10,8 +10,12 @@
 
 from __future__ import annotations
 
+import tempfile
+import threading
+
 import json
 import os
+from pathlib import Path
 import re
 from typing import Any
 
@@ -20,12 +24,22 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from agent.state import MainState, StateField
 from agent.context_budget import trim_to_char_budget   # 阶段 7.2：LLM 摘要失败时的硬裁剪兜底
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+
+
+import logging
+logger = logging.getLogger(__name__)
+
 
 # ── 常量 ──────────────────────────────────────────────────────
 
-MEMORY_PATH: str = "/root/assistant/personal_assistant/memory/MEMORY.md"
-MAX_MEMORY_CHARS: int = 2000  # ~500 token 量级，中文约 4 字/token
-AUTO_APPLY_MEMORY: bool = True  # 阶段 6.2 全自动模式，后续可改为 False
+# 从本文件位置往上三层得到项目根目录：agent/nodes/memory_update.py → agent/nodes → agent → personal_assistant
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+MEMORY_PATH: str = str(_PROJECT_ROOT / "memory" / "MEMORY.md")  # 全项目唯一定义，load_context 从这里 import
+MAX_MEMORY_CHARS: int = 8000            # 参考 CLAUDE.md 的体量上限（项目 CLAUDE.md 约 8.7KB）
+AUTO_APPLY_MEMORY: bool = True          # 阶段 6.2 全自动模式，后续可改为 False
+_MEMORY_LOCK = threading.Lock()         # 进程内写锁：防止两个会话同时写 MEMORY.md 互相覆盖
+
 
 # 记忆抽取器的提示词
 EXTRACT_SYSTEM_PROMPT = """你是记忆抽取器，只负责从对话中提取值得长期记住的用户信息。
@@ -233,7 +247,7 @@ def extract_memory_patch(
     user_prompt = EXTRACT_USER_TEMPLATE.format(user_input=user_input, assistant_reply=assistant_reply)
     
     messages = [SystemMessage(content=extract_prompt), HumanMessage(content=user_prompt)]
-    response = model.invoke(messages)
+    response = invoke_llm(messages, model=model)
 
     # 确保 response.content 是字符串，避免非字符串类型导致 json.loads 失败
     raw_patches = response.content if isinstance(response.content, str) else str(response.content)
@@ -309,9 +323,15 @@ def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]], 
         # section_lines_without_placeholder = [
         # line for line in section_lines if line.strip() != "- （待记录）"
 
-        # # 8. 收集分区内已有 bullet（剔除模板占位符），再把本次新 bullet 加进去
+        # 8. 8. 把分区正文分成两类：非 bullet 行（段落/小标题/表格，原样保留） vs bullet 行（参与去重）
+        body = section_lines[1:]        # 标题行之后的所有行
+        non_bullets = [
+            line for line in body
+            if line.strip() and not line.strip().startswith("- ")   # 非空、且不是以 "- " 开头
+        ]
+        # 收集分区内已有 bullet（剔除模板占位符），再把本次新 bullet 加进去
         existing_bullets = [
-            line for line in section_lines[1:]
+            line for line in body
             if line.strip().startswith("- ") and line.strip() != "- （待记录）"
         ]
         existing_bullets.append(bullet)
@@ -320,8 +340,14 @@ def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]], 
         deduped_bullets = _dedup_bullets(existing_bullets)
 
         # 关键代码：重组整个 lines，把新 bullet 塞进分区末尾
-        # 10. 重建分区为「标题 + 空行 + 去重后的 bullet」，重组整个 lines
-        new_section_block = [section_title, ""] + deduped_bullets
+        # 10. 重建分区:「标题 + 空行 + 原有非 bullet 内容 + 去重后的 bullet + 空行」，重组整个 lines
+        new_section_block = (
+            [section_title, ""] 
+            + non_bullets
+            + ([""] if non_bullets else [])
+            + deduped_bullets
+            + [""]
+        )
         lines = (
             # lines[:section_index]                   # 此分区section之前的内容
             # + section_lines_without_placeholder     # 此分区清理完占位符的原有分区内容
@@ -364,7 +390,7 @@ def summarize_memory_with_llm(content: str, model: BaseChatModel, max_chars: int
     
     try:
         # 调 LLM 生成压缩版
-        response = model.invoke(messages)
+        response = invoke_llm(messages, model=model)
         raw = response.content if isinstance(response.content, str) else str(response.content)
         summarized = raw.strip()
     except Exception:
@@ -422,15 +448,29 @@ def write_memory_file(content: str, path: str = MEMORY_PATH) -> None:
     """
     # TODO(human): os.makedirs 确保目录存在 → 写入文件
     # os.path.dirname 取出目录部分，例如 .../memory/MEMORY.md → .../memory
-    directory = os.path.dirname(path)
+    directory = os.path.dirname(path)           # 目标文件的目录部分， 如 .../memory
 
     # exist_ok=True：目录已存在也不报错
     if directory:
         os.makedirs(directory, exist_ok=True)
+
+    with _MEMORY_LOCK:              # 同一进程里排队写，避免两轮对话同时覆盖
+        #  mkstemp 在同目录建一个临时文件（同目录才能保证 os.replace 是同文件系统原子操作）
+        fd, tmp = tempfile.mkstemp(dir=directory or ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:  # fdopen 把文件描述符包成 Python 文件对象
+                f.write(content)            # 写全文
+                f.flush()                   # 把 Python 缓冲刷到 OS
+                os.fsync(f.fileno())        # 把 OS 缓冲刷到磁盘
+            os.replace(tmp, path)           # 原子替换：要么还是旧文件，要么就是完整新文件，没有半截状态
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)          # 失败时清掉临时文件，不留垃圾
+            raise                       # 原样抛出，由 memory_update 的 try 兜底
     
-    # encoding="utf-8"：确保写入文件时使用 UTF-8 编码，避免中文乱码
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
+    # # encoding="utf-8"：确保写入文件时使用 UTF-8 编码，避免中文乱码
+    # with open(path, "w", encoding="utf-8") as f:
+    #     f.write(content)
 
 
 def memory_update(state: MainState, model: BaseChatModel) -> dict:
@@ -455,30 +495,43 @@ def memory_update(state: MainState, model: BaseChatModel) -> dict:
     assistant_reply = state.get(StateField.FINAL_RESPONSE, "")
     memory_context = state.get(StateField.MEMORY_CONTEXT, "")
 
-    # 2. 缺关键字段就跳过，避免空对话也调 LLM 浪费 token
-    if not user_input.strip() or not assistant_reply.strip():
-        return {StateField.MEMORY_CONTEXT: memory_context}
-    
-    # 3. 调 LLM 抽取增量补丁
-    patches = extract_memory_patch(
-        user_input=user_input,
-        assistant_reply=assistant_reply,
-        current_memory=memory_context,
-        model=model,
-    )
 
-    # 4. 如果没新补丁，直接返回原记忆
-    if not patches:
-        return {StateField.MEMORY_CONTEXT: memory_context}
+    try:
+        disk_memory = ""            # 后台memory更新时写盘用的全文
+        if os.path.exists(MEMORY_PATH):
+            with open(MEMORY_PATH, "r", encoding="utf-8") as f:
+                disk_memory = f.read()
 
-    # 5. 半自动模式：暂不写盘，只把补丁留给后续确认 API （阶段 6.2 后期再接）
-    if not AUTO_APPLY_MEMORY:
-        return{
-            StateField.MEMORY_CONTEXT: memory_context,
-            "memory_pending_patches": patches,      # # 后续可加到 StateField 枚举
-        }
 
-    # 6. 全自动模式：合并 -> 写盘，返回更新后的记忆
-    merged = merge_patch_into_memory(memory_context, patches, model=model)
-    write_memory_file(content=merged)
-    return {StateField.MEMORY_CONTEXT: merged}
+        # 2. 缺关键字段就跳过，避免空对话也调 LLM 浪费 token
+        if not user_input.strip() or not assistant_reply.strip():
+            return {StateField.MEMORY_CONTEXT: memory_context}
+        
+        # 3. 调 LLM 抽取增量补丁
+        patches = extract_memory_patch(
+            user_input=user_input,
+            assistant_reply=assistant_reply,
+            current_memory=memory_context,
+            model=model,
+        )
+
+        # 4. 如果没新补丁，直接返回原记忆
+        if not patches:
+            return {StateField.MEMORY_CONTEXT: memory_context}
+
+        # 5. 半自动模式：暂不写盘，只把补丁留给后续确认 API （阶段 6.2 后期再接）
+        if not AUTO_APPLY_MEMORY:
+            return{
+                StateField.MEMORY_CONTEXT: memory_context,
+                "memory_pending_patches": patches,      # # 后续可加到 StateField 枚举
+            }
+
+        # 6. 全自动模式：合并 -> 写盘，返回更新后的记忆。这里属于后台memory字符超限压缩，故不用压缩后的memory_context 而是用原版memory即disk_memory
+        # merged = merge_patch_into_memory(memory_context, patches, model=model)
+        merged = merge_patch_into_memory(disk_memory, patches, model=model)
+        write_memory_file(content=merged)
+        return {StateField.MEMORY_CONTEXT: merged}
+    except Exception as e:
+        logger.error("记忆更新失败，跳过本轮: %s", e)
+        # 返回到try之前在State里取到的内容
+        return {StateField.MEMORY_CONTEXT: memory_context}  

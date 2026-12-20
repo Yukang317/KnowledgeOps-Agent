@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import json 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+
 
 # ── 路由结果 ──────────────────────────────────────────────────
 
@@ -109,30 +111,37 @@ def route_intent(question: str, model: BaseChatModel, available_tools: list[dict
         content=ROUTER_SYSTEM_PROMPT.format(available_tools=tools_str)
     )
     messages = [
-        system_msg,
+        system_msg,              # 路由规则
         HumanMessage(content=question),
         AIMessage(content="{"),  # prefill：引导 LLM 直接输出 JSON
     ]
 
-    # 3. 调用 LLM
-    response = model.invoke(messages)
-    raw = response.content.strip()
-
-    # 4. 解析 JSON（prefill 后不再需要剥离 markdown）
+    raw = ""
     try:
+        # 3. 调用 LLM
+        response = invoke_llm(messages, model=model)
+        raw = response.content
+        raw = (raw if isinstance(raw, str) else str(raw)).strip()
+
+        # 4. 剥掉 ```json 包裹（与其他三个模块一致）
+        if raw.startswith("```"):
+            raw = "\n".join(
+                l for l in raw.split("\n") if not l.strip().startswith("```")   # 实际剥掉Markdown代码围栏的逻辑，只取无 ``` 的行
+            ).strip()
         if not raw.startswith("{"):
-            raw = "{" + raw  # 补回 prefill 的 "{" 前缀
+            raw = "{" + raw     # 补回 prefill 的 "{" 前缀
+
         data = json.loads(raw)
         return RouteResult(
             intent=data.get("intent", "general_chat"),
             target_tool=data.get("target_tool"),
             reason=data.get("reason", ""),
         )
-    except (json.JSONDecodeError, KeyError, AttributeError):
-        # JSON 解析失败，安全 fallback：当普通聊天处理
+    except Exception as e:
+        # LLM 调用失败 / JSON 解析失败，统一 fallback 当普通聊天处理
         return RouteResult(
             intent="general_chat",
-            reason=f"路由解析失败，fallback to general_chat。LLM 原始输出: {raw[:100]}",
+            reason=f"路由解析失败 fallback to general_chat: {e}, LLM 原始输出: {raw[:100]}",
         )
 
 

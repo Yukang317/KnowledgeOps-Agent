@@ -61,6 +61,9 @@ class MinioClient:
         返回：
             文件字节
         """
+        # 先在 try 外初始化：get_object 抛异常时 response 还是 None，
+        # 否则 finally 里引用未定义变量会抛 UnboundLocalError 掩盖真正的错误
+        response = None
         try:
             response = self.client.get_object(
                 self.bucket,
@@ -68,8 +71,9 @@ class MinioClient:
             )
             return response.read()  # 读数据
         finally:
-            response.close()        # 不管是否报错，最后都关连接
-            response.release_conn() # 归还连接池（不调用会导致连接泄漏）
+            if response is not None:
+                response.close()        # 不管是否报错，最后都关连接
+                response.release_conn() # 归还连接池（不调用会导致连接泄漏）
 
     def delete(self, object_key: str):
         """删除文件（文件不存在时静默忽略）"""

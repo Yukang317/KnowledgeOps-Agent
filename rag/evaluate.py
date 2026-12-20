@@ -446,13 +446,12 @@ def _init_rag_service() -> RagService:
     # 1. 创建向量存储实例，内部连接到 Milvus
     vs = MilvusVectorStore()
 
-    # 2. 从 Milvus 查询所有 child_chunks，用于构建 BM25
+    # 2. 从 Milvus 查询所有 child_chunks，用于构建 BM25（分批取全量，避免 limit 截断）
     embedding_model = Config.get_embedding_model_name()
-    all_chunks = vs.client.query(
+    all_chunks = vs.query_all(
         collection_name=Config.MILVUS_CHILD_COLLECTION,
-        filter=f'embedding_model == "{embedding_model}"',
+        filter_expr=f'embedding_model == "{embedding_model}"',
         output_fields=["child_id", "content", "doc_name"],
-        limit=2000,         # 足够大，保证覆盖当前文档量
     )
 
     # 3. 构建 BM25 索引（全量语料库）

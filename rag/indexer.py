@@ -87,12 +87,15 @@ def _build_object_key(filename: str) -> str:
     # TODO(human): 1. 用 datetime.now() 获取当前年月
     # 2. 拼接 f"documents/{year}/{month:02d}/{filename}"
     # 3. 返回路径字符串
+    # 只取文件名本身，防止客户端伪造 "../" 或路径分隔符造成 object_key 越界；
+    # 同时兼容 Windows 风格的 "\" 分隔符
+    safe_name = os.path.basename(filename.replace("\\", "/")) or "file"
     now = datetime.now()
     year = now.year
     month = now.month
-    # 我们关心的是文件“什么时候索引的”，而不是“文件什么时候创建的”  
+    # 我们关心的是文件“什么时候索引的”，而不是“文件什么时候创建的”
     # 0：用零填充（zero-padding）。2：总宽度为 2 位。d：十进制整数（decimal）
-    index_path = f"documents/{year}/{month:02d}/{filename}"
+    index_path = f"documents/{year}/{month:02d}/{safe_name}"
     return index_path
 
 

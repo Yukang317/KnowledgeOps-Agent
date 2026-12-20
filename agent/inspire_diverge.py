@@ -23,6 +23,7 @@ from agent.state import MainState, StateField
 from agent.tools.base import ToolContext, ToolResult        # 工具上下文和结果
 from agent.tools.registry import get_tool, get_tool_bound   # 工具注册表
 from agent.trace import trace_inspire_diverge               # 追踪打点
+from agent.llm_setting import invoke_llm                    # 统一入口：30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ def generate_diverge_queries(
     )
 
     try:
-        response = model.invoke(prompt)
+        response = invoke_llm(prompt, model=model)
         raw = response.content if hasattr(response, "content") else str(response)
         raw = raw if isinstance(raw, str) else str(raw)
     except Exception as e:

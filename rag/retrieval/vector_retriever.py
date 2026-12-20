@@ -23,6 +23,7 @@
 import logging
 from typing import Any, Dict, List, Optional
 
+from rag.config import Config
 from rag.embedding import EmbeddingService
 from rag.storage.vector_store import MilvusVectorStore
 

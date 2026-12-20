@@ -85,7 +85,7 @@ def get_llm() -> BaseChatModel:
         base_url=Config.LLM_BASE_URL,
         api_key=Config.LLM_API_KEY,
         temperature=Config.LLM_TEMPERATURE,
-        timeout=LLM_TIMEOUT_SEC,  # 传给底层 httpx，单次请求超时
+        timeout=LLM_TIMEOUT_SEC,  # 传给底层 httpx，单次请求超时。设置为30s
     )
 
     return _llm
