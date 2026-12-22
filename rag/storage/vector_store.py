@@ -16,7 +16,7 @@ Milvus 向量存储封装 — 父子双 Collection
 使用场景：
   - RAG 系统文档索引：parse → chunk → embed → insert_parent_child()
   - 智能问答检索：embed(query) → search() → 返回父子块组合结果
-  - 文档更新：check_document_exists() → delete_by_doc_path() → 重新索引
+  - 文档更新：get_doc_row_ids() 备份旧行 id → 写新版本 → delete_by_ids() 删旧行；整篇删除：delete_by_doc_path()
 
 依赖服务：
   - Milvus 向量数据库（HTTP 连接）
@@ -32,6 +32,31 @@ from pymilvus import DataType, MilvusClient
 from rag.config import Config
 
 logger = logging.getLogger(__name__)
+
+
+# 模块级辅助函数
+def _delete_count(result: Any) -> int:          # 名字前的下划线表示“内部辅助用”
+    """兼容 pymilvus 两种 delete 返回：dict 或历史版本的主键列表。
+
+    pymilvus 3.0 的 delete 正常返回 {"delete_count": N}；
+    有些版本/服务端会返回被删除的主键列表，统一转成数量。
+
+    Args:
+        result: delete 接口返回值，可能是 dict（含 "delete_count"）或主键 id 列表
+
+    Returns:
+        删除的行数（int）；无法识别类型时返回 0
+    """
+    if isinstance(result, dict):    # 如果 result 是字典
+        return result.get("delete_count", 0)    # 例 {"delete_count": 3} -> 3
+
+    if isinstance(result, list):    #  旧版 pymilvus 可能返回被删的主键 id 列表，例 [201,202,203]
+        return len(result)      # 返回列表长度；例 [201,202,203] -> 3
+    
+    return 0    # 以上两种都不是，兜底返回 0，保证函数一定返回整数，不会返回 None 让调用方计数出错
+
+
+
 
 
 class MilvusVectorStore:
@@ -146,12 +171,13 @@ class MilvusVectorStore:
     def _build_child_schema(self) -> Any:
         """构建 child_chunks Collection 的 Schema。
 
-        child_chunks 字段（9 个）：
+        child_chunks 字段（10 个）：
           - id: INT64 主键，自增
           - doc_name: VARCHAR(500)
           - doc_path_name: VARCHAR(1000)，MinIO object_key
+          - doc_md5: VARCHAR(32)，文件 MD5（去重 / 版本判断用）
           - parent_id: VARCHAR(200)，关联父块的业务 ID（检索后回溯用）
-          - child_id: VARCHAR(200)，业务 ID: "{parent_id}_child_{j}"
+          - child_id: VARCHAR(200)，子块业务 ID: "{parent_id}_child_{j}"
           - doc_type: VARCHAR(50)，文件类型，支持搜索时按类型过滤
           - content: VARCHAR(65535)，子块文本（512 tokens）
           - content_vector: FLOAT_VECTOR(1024)
@@ -272,8 +298,10 @@ class MilvusVectorStore:
     # 数据写入
     # ═══════════════════════════════════════════════════════════════
 
-    def insert_parent_child(self, parent_chunks: List[Dict[str, Any]], child_chunks: List[Dict[str, Any]],) -> Dict[str, int]:
+    def insert_parent_child(self, parent_chunks: List[Dict[str, Any]], child_chunks: List[Dict[str, Any]],) -> Dict[str, Any]:
         """分别向父子 Collection 批量写入数据。
+        返回值多了 parent_ids / child_ids：Milvus 自动分配的主键 id，
+        调用方（indexer）回滚新数据、更新后删旧版本时要按 id 精确操作。
 
         每个 chunk 字典必须包含：
           - doc_name: 来源文档名
@@ -290,11 +318,17 @@ class MilvusVectorStore:
             child_chunks: 子块列表，每个元素额外含 parent_id + child_id
 
         Returns:
-            {"parent_count": N, "child_count": M}，分别记录插入条数
+            {
+                "parent_count": N,          # 父块插入条数
+                "child_count": M,           # 子块插入条数
+                "parent_ids": [int, ...],   # Milvus 自动分配的父块行主键 id
+                "child_ids": [int, ...],    # Milvus 自动分配的子块行主键 id
+            }
 
         Raises:
             ValueError: 列表为空或缺少必填字段
             ConnectionError: Milvus 不可达
+            Exception: 插入失败；若子块插入失败，会先删除已插入的父块再原样抛出
         """
         # 1. 检查非空
         if not parent_chunks:
@@ -303,25 +337,40 @@ class MilvusVectorStore:
             raise ValueError("child_chunks 列表为空，无法插入")
         
         # 2. 数据插入到集合
+        # 2.1 先插父块，并记下主键 id（后面回滚 / 更新完毕删旧版都要用）
         parent_result = self.client.insert(
             collection_name=Config.MILVUS_PARENT_COLLECTION,
             data=parent_chunks
         )
-        child_result = self.client.insert(
-            collection_name=Config.MILVUS_CHILD_COLLECTION,
-            data=child_chunks
-        )
+        # parent_result 例 {"insert_count": 1, "ids": [305]}
+        parent_ids = parent_result.get("ids", [])
+        
+        # 2.2 再插子块；如果子块失败，把刚插进去的父块删掉，不留半套新数据
+        try:
+            child_result = self.client.insert(
+                collection_name=Config.MILVUS_CHILD_COLLECTION,
+                data=child_chunks
+            )
         # xxxx_result的内容，pymvius会返回这个格式的字典。
         # {
         #     "insert_count": 3,        # ← 实际插入了几条
         #     "ids": [1, 2, 3],         # ← Milvus 自动分配的主键 ID
         # }
+        except Exception:
+            # 子块失败：把刚插进去的父块删掉，别留半套新数据
+            if parent_ids:
+                self.client.delete(
+                    collection_name=Config.MILVUS_PARENT_COLLECTION,
+                    ids=parent_ids
+                )
+            raise # 裸 raise：把刚才 except 捕获的原始异常原样重新抛出去；作用：先清理半套父块，再让调用方（indexer.py 的 try/except）知道“子块插入失败了”，不能当成功处理
 
-
-        # 3. 返回条数
+        # 3. 返回条数 + 主键 id 列表
         return {
-            "parent_count": parent_result["insert_count"],
-            "child_count": child_result["insert_count"]
+            "parent_count": parent_result["insert_count"],  # 取父块插入条数
+            "child_count": child_result["insert_count"],    # 取子块插入条数
+            "parent_ids": parent_ids,                       # 新父块行 id 列表
+            "child_ids": child_result.get("ids", []),       # 新子块行 id 列表
         }
 
 
@@ -338,9 +387,9 @@ class MilvusVectorStore:
 
         Args:
             query_vector: 查询向量（已做 L2 归一化，维度与 向量数据库中 Collection 一致）
-            top_k: 返回的最相似子块数量，默认 10
+            top_k: 传给 Milvus 的子块召回数量，默认 10；最终结果按 parent_id 去重后可能少于 top_k 条
             filter_expr: Milvus 过滤表达式，如：
-                'doc_type == "md"' 或 'embedding_model == "bge-large-zh-v1.5"'
+                'doc_type == ".md"' 或 'embedding_model == "bge-large-zh-v1.5"'
                 传 None 则不添加额外过滤条件
 
         Returns:
@@ -352,7 +401,7 @@ class MilvusVectorStore:
                     "parent_content": "父块完整文本（2048 tokens）",
                     "doc_name": "来源文档名",
                     "doc_path_name": "MinIO object_key",
-                    "doc_type": "md",
+                    "doc_type": ".md",
                     "score": 0.92,  # IP 距离（越高越相似）
                 },
                 ...
@@ -514,7 +563,9 @@ class MilvusVectorStore:
     def delete_by_doc_path(self, doc_path_name: str) -> Dict[str, int]:
         """删除指定文档在父子 Collection 中的所有向量。
 
-        用于：文档内容更新时清理旧向量；文档删除时清理 Milvus 数据。
+        用于文档整篇删除时清理 Milvus 数据（由 indexer.delete_document 调用）。
+        不要用于内容更新流程：新旧版本共享同一个 doc_path_name，按路径删会把
+        新版也一起删掉；更新时应使用 get_doc_row_ids() + delete_by_ids() 按旧行 id 删。
 
         安全检查（来自 mildoc 的 _validate_path）：
           拒绝空字符串或空白字符串，防止误删全库。
@@ -550,6 +601,86 @@ class MilvusVectorStore:
             "child_deleted": child_result["delete_count"],
         }
 
+    def get_doc_row_ids(self, doc_path_name: str) -> Dict[str, List[int]]:
+        """查出某文档在父子集合里的所有主键 id（更新前备份旧 id 用）。
+        
+        为什么要先记 id：新版本和旧版本的 doc_path_name 是同一个字符串，
+        写新之后不能按 doc_path_name 删旧（会把新的也删掉），只能按旧 id 删。
+
+        Args:
+            doc_path_name: MinIO object_key（如 "documents/2024/notes.md"）
+
+        Returns:
+            {
+                "parent_ids": [101],            # 父集合中该文档的行主键 id 列表
+                "child_ids": [201, 202, 203],   # 子集合中该文档的行主键 id 列表
+            }
+
+        Raises:
+            ValueError: doc_path_name 为空或空白时抛出
+            ConnectionError: Milvus 不可达
+        """
+        if not doc_path_name or not doc_path_name.strip():  # 判断空字符串？ / 全是空格？
+            raise ValueError("doc_path_name 为空或空白")    # 抛异常告诉调用方参数非法
+
+        filter_expr = f"doc_path_name == {json.dumps(doc_path_name)}"  # json.dumps 给字符串加双引号并转义内部引号，生成合法的 Milvus 过滤表达式
+        parent_rows = self.query_all(
+            collection_name=Config.MILVUS_PARENT_COLLECTION,
+            filter_expr=filter_expr,    # 用过滤条件筛出对应文档的父块
+            output_fields=["id"],
+        )
+        child_rows = self.query_all(
+            collection_name=Config.MILVUS_CHILD_COLLECTION,
+            filter_expr=filter_expr,
+            output_fields=["id"],
+        )
+
+        return {
+            "parent_ids": [row["id"] for row in parent_rows],
+            "child_ids": [row["id"] for row in child_rows],
+            # 例 [{"id":201},{"id":202},{"id":203}] -> [201, 202, 203]
+        }
+
+    def delete_by_ids(
+        self,   # 当前 MilvusVectorStore 对象
+        parent_ids: List[int],  # 要删的父块行 id 列表，
+        child_ids: List[int],   # 要删的子块行 id 列表，例 [201, 202, 203]
+    ) -> Dict[str, int]:    # 例：{"parent_deleted": 1, "child_deleted": 3}
+        """按主键 id 删除指定行；先删子块再删父块，空列表直接跳过。
+
+        Args:
+            parent_ids: 要删除的父块行主键 id 列表（空列表则跳过父集合删除）
+            child_ids: 要删除的子块行主键 id 列表（空列表则跳过子集合删除）
+
+        Returns:
+            {"parent_deleted": N, "child_deleted": M} — 两个集合各自删除的条数
+
+        Raises:
+            ConnectionError: Milvus 不可达
+        """
+        child_deleted = 0   # 初始化子块删除计数为 0（整数）；如果 child_ids 为空最后就返回 0
+        parent_deleted = 0
+
+        if child_ids: # child_ids 是非空列表才进入删除
+            res = self.client.delete(   # 调 Milvus 删除接口，结果存进 res
+                collection_name=Config.MILVUS_CHILD_COLLECTION,
+                ids=list(child_ids),    # 传一份 list 副本给 Milvus 接口（接口要求 list；同步调用下复制只是防御性习惯）
+            )
+            # res 例 {"delete_count": 3, "cost": ...}
+            child_deleted = _delete_count(res)  # 调用模块级辅助函数，从 res 取删除条数（dict 取 "delete_count"，历史版本列表取长度）
+
+        if parent_ids:
+            res = self.client.delete(
+                collection_name=Config.MILVUS_PARENT_COLLECTION,
+                ids=list(parent_ids),    # 要删的父块主键 id，例 [101]；同样复制成 list 传给接口
+            )
+            parent_deleted = _delete_count(res) # 取删除条数
+        
+        # 返回两个计数；调用方（indexer.py）失败时用它们做回滚，成功时用来删旧版本
+        return {
+            "parent_deleted": parent_deleted,
+            "child_deleted": child_deleted
+        }
 
 
     def check_document_exists(self, doc_path_name: str) -> bool:
@@ -581,6 +712,8 @@ class MilvusVectorStore:
 
     def get_indexed_doc_md5s(self) -> Dict[str, str]:
         """获取所有已索引文档的 MD5 映射。
+
+        通过 query_all() 分批读取全量父块行，不受单次 query 的 limit 截断限制。
 
         Returns:
             {doc_path_name: doc_md5} — 用于增量索引时对比 MD5 是否变化
