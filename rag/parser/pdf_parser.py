@@ -49,7 +49,7 @@ class PDFParser(DocumentParser):
         # TODO(human): 判断 file_type 是否为 ".pdf"
         return file_type == ".pdf"
 
-    def parse(self, data: bytes) -> str:
+    def parse(self, data: bytes, file_type: str | None = None) -> str:
         """将 PDF 字节转为 Markdown 文本。
 
         流程：

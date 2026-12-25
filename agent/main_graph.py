@@ -11,17 +11,19 @@
 阶段 6.1 先跑通最简单的：单工具调用 → 合成回复。
 """
 
+import threading
 import time
 from typing import Optional
 from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
+# from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 # from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
 # from rag.config import Config
 
-from agent.llm_setting import get_llm, invoke_llm_safe      # 全项目唯一 LLM 单例：init时带 timeout=30s
+from agent.llm_setting import get_llm, invoke_llm_safe    # 全项目唯一 LLM 单例：init时带 timeout=30s
+from agent.checkpointer import get_checkpointer           # 返回 PostgresSaver 单例（checkpointer.py:116）
 from langchain_core.messages import HumanMessage
 from agent.state import MainState, StateField
 from agent.nodes import load_context, result_synthesis
@@ -467,32 +469,74 @@ def build_graph() -> CompiledStateGraph:
   graph.add_edge("result_synthesis", "memory_update") # 固定边：合成→记忆更新
   graph.add_edge("memory_update", END) # 固定边：记忆更新→终点
 
-  # 5. 编译（带内存检查点）-有了 checkpointer 后：每次执行完一个节点，LangGraph 自动把当前 State "拍照存档"。下次用同一个 thread_id（也就是 session_id）调用时，它从存档点继续，而不是从零开始。
-  return graph.compile(checkpointer=MemorySaver())
+  # 5. 编译（带 PG 检查点）：编译时把 PostgresSaver 单例绑到图上
+  #    get_checkpointer() 此刻值例：第一次调用会建连接池 + 建三张表，返回 PostgresSaver 对象
+  #    之后 LangGraph 每执行完一个节点，自动把当前 State 快照写进 PG 的 checkpoints 三张表
+  #    下次用同一个 thread_id（也就是 session_id）调用时，从最近一份存档恢复 State
+  return graph.compile(checkpointer=get_checkpointer())
+
+
+# ── 图单例（8.0a）：整个进程只编译一次 ──────────────────────
+# 为什么不能每轮 build_graph()：编译后的图绑着 checkpointer 实例，
+# 每轮重建等于每轮换一个新的 saver，上一轮存档的 State 就找不回来了
+_GRAPH: CompiledStateGraph | None = None    # 编译好的主图；此刻值 None = 本进程还没编译过；编译后是 CompiledStateGraph 对象
+_GRAPH_LOCK = threading.Lock()              # 保护首次编译：同一时刻只让一个线程去 build_graph()，防止两个线程各编译一份
+
+
+def get_graph() -> CompiledStateGraph:
+  """懒加载编译后的主图单例（双检锁）。
+
+  先检查一次（快路径，不抢锁）；为 None 时抢锁，拿到锁后再检查一次，
+  防止等锁期间别的线程已经编译好了（P1-9 的双检锁写法同款）。
+  """
+  global _GRAPH  # 声明要修改模块级变量 _GRAPH（不写会把赋值变成局部变量，单例就失效）
+
+  # 外层快路径：已编译过直接返回，不抢锁（此刻值：第一次调用时 _GRAPH 是 None，跳过）
+  if _GRAPH is not None:
+    return _GRAPH
+
+  with _GRAPH_LOCK:  # 加锁：排队，只让一个线程进来编译
+    # 双检：等锁期间别的线程可能已经编译完成了（此刻值：若已编译，直接返回它的结果）
+    if _GRAPH is not None:
+      return _GRAPH
+    # 第一次走到这里才会编译图；build_graph() 里会调用 get_checkpointer()（只调一次）
+    # 此刻效果：图编译完成并缓存进 _GRAPH；之后每次调用直接返回同一张图
+    _GRAPH = build_graph()
+    return _GRAPH
+
+
 
 
 # ── H2：带追踪的 invoke 封装 ─────────────────────────────────
 def _invoke_with_trace(session_id: str, question: str) -> dict:
   """执行 graph.invoke 并写入  run_start / run_end 追踪事件。"""
-  graph = build_graph()
+  graph = get_graph()  # 拿全局唯一的图单例（此刻值：CompiledStateGraph，绑着 PostgresSaver）；不再每轮 build_graph()
 
   # trace_id 写入 initial_state，各节点从 State 读取后打点
-  with agent_trace_context(session_id, question) as ctx:
-    trace_id = ctx["trace_id"]
-    t0 = ctx["t0"]
+  with agent_trace_context(session_id, question) as ctx:  # 上下文管理器：进入时生成本次运行的 trace_id 和起始时间 t0
+    trace_id = ctx["trace_id"]  # 本次运行的追踪 ID，此刻值例："trace-7f3a1b"
+    t0 = ctx["t0"]              # 开始时间（monotonic 秒），之后用来算耗时
 
+    # 组装每一轮的初始状态：这些字段会合进从 checkpoint 恢复出来的旧 State（覆盖同名字段）
     initial_state: MainState = {
-      StateField.SESSION_ID: session_id,
-      StateField.USER_QUESTION: question,
-      StateField.TRACE_ID: trace_id,      # ★ 需要 state.py 新增此字段
+      StateField.SESSION_ID: session_id,      # 当前会话 ID，此刻值例："sess-123"
+      StateField.USER_QUESTION: question,     # 用户这一轮的提问原文，此刻值例："帮我查一下天气"
+      StateField.TRACE_ID: trace_id,          # 本次追踪 ID，写进 State 供各节点打点
+      # 显式清空上一轮的工具结果：去掉 state.py 里的 add reducer 后，传 [] 才是覆盖语义
+      # 否则闲聊分支不经过 tool_execute，result_synthesis 会读到上一轮残留的 tool_results
+      StateField.TOOL_RESULTS: [],
     }
 
     try:
+      # graph.invoke(输入, config=...)：
+      #   - initial_state 会合并进该 thread_id 已有的 State（覆盖同名字段）
+      #   - thread_id=session_id：LangGraph 用它找这个会话的检查点，同 session 第二轮会恢复上一轮 State
+      # 此刻效果例：执行完后 final_state 是完整 State，含 final_response="今天北京晴，25 度"
       final_state = graph.invoke(
         initial_state,
         config={"configurable": {"thread_id": session_id}},
       )
-      error = ""
+      error = ""  # 正常走完，没有异常
     except Exception as e:
       # 异常也记 run_end，方便 H3 对照
       elapsed_ms = int((time.monotonic() - t0) * 1000)

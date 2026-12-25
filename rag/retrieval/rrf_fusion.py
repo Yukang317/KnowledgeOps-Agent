@@ -83,7 +83,7 @@ class RRFFusion:
         Returns:
             {
                 "doc_id_1": {
-                    "rank": 1,        # 1-based 排名
+                    "rank": 1,        # 去重后的文档名次（1-based 连续编号，不因同文档重复 chunk 跳号）
                     "score": 0.95,    # 原始分数
                     "text": "...",    # chunk 文本
                     ...               # 其他字段原样保留
@@ -97,7 +97,7 @@ class RRFFusion:
         rank_map = {}
 
         # 遍历，rank从1开始
-        for rank, item in enumerate(results, start=1):
+        for item in results:
             # 取出融合键的值
             item_id = item.get(item_id_field)
 
@@ -111,7 +111,7 @@ class RRFFusion:
                 continue
             # 第一次见，存入
             rank_map[item_id] = {
-                "rank": rank,  # 注入排名
+                "rank": len(rank_map) + 1,  # 注入排名
                 # {"rank": rank, **item}：**item 是字典解包。假设 item 是 {"doc_id": "...", "score": 3.8, "text": "..."}，那 {"rank": 1, **item} 就变成 {"rank": 1, "doc_id": "...", "score": 3.8, "text":"..."}。一句话把 rank 注入进去了。
                 **item,
             }

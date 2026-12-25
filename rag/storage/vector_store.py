@@ -33,6 +33,14 @@ from rag.config import Config
 
 logger = logging.getLogger(__name__)
 
+# 子块召回倍率：同一个父块会切成多个子块，如果只召回 top_k 个子块，
+# 它们可能全落在少数几个父块上，按 parent_id 去重后结果就不足 top_k 条。
+# 所以先多召回 RECALL_FACTOR 倍子块，去重后再截断到 top_k 个父块。
+RECALL_FACTOR = 3
+
+# Milvus search 单次 limit 的服务端硬上限（16384），防止 top_k 很大时请求被拒
+MAX_SEARCH_LIMIT = 16384
+
 
 # 模块级辅助函数
 def _delete_count(result: Any) -> int:          # 名字前的下划线表示“内部辅助用”
@@ -387,7 +395,10 @@ class MilvusVectorStore:
 
         Args:
             query_vector: 查询向量（已做 L2 归一化，维度与 向量数据库中 Collection 一致）
-            top_k: 传给 Milvus 的子块召回数量，默认 10；最终结果按 parent_id 去重后可能少于 top_k 条
+            top_k: 最终返回的父块（去重后）条数上限，默认 10。
+                   内部实际向 Milvus 召回 top_k * RECALL_FACTOR 个子块，
+                   按 parent_id 去重（同一父块保留最高分子块）后再截断到 top_k 条，
+                   这样即使多个子块属于同一父块，也能尽量返回满 top_k 个不同父块。
             filter_expr: Milvus 过滤表达式，如：
                 'doc_type == ".md"' 或 'embedding_model == "bge-large-zh-v1.5"'
                 传 None 则不添加额外过滤条件
@@ -406,7 +417,7 @@ class MilvusVectorStore:
                 },
                 ...
             ]
-            按 score 降序排列
+            按 score 降序排列，最多 top_k 条（按 parent_id 去重后）
 
         Raises:
             ValueError: query_vector 维度不匹配
@@ -419,11 +430,14 @@ class MilvusVectorStore:
         if filter_expr:
             expr += f" and {filter_expr}"
         
+        # 此刻值举例：top_k=5 → fetch_k=15；top_k=100000 → 16384（防超过 Milvus 上限）。
+        fetch_k = min(top_k * RECALL_FACTOR, MAX_SEARCH_LIMIT)
+
         results = self.client.search(
             collection_name=Config.MILVUS_CHILD_COLLECTION,
             data=[query_vector],
             anns_field="content_vector",    # ANN要搜索的字段
-            limit=top_k,
+            limit=fetch_k,
             filter=expr,        # 搜索前过滤
             search_params=search_params, # IVF_FLAT索引搜索算法的参数配置
             output_fields=["child_id", "parent_id", "content", "doc_name",
@@ -505,7 +519,7 @@ class MilvusVectorStore:
         output = list(dedup.values())
         # 按 score 降序排列（search 默认降序，这里保险一下）
         output.sort(key=lambda x: x["score"], reverse=True)
-        return output
+        return output[:top_k]
         
 
 

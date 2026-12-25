@@ -97,7 +97,8 @@ class DocumentParserCoordinator:
         # TODO(human): 1. 调 _get_parser(file_type) 找解析器
         # 2. return parser.parse(data)
         parser = self._get_parser(file_type)
-        return parser.parse(data)
+        # 把原始 file_type 一起传下去：DocxParser 需要它生成带正确后缀的临时文件
+        return parser.parse(data, file_type)
 
     def supported_types(self) -> List[str]:
         """返回所有解析器支持的文件类型汇总。

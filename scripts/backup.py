@@ -60,6 +60,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+# 项目根目录（personal_assistant/）；直接跑 scripts/backup.py 时
+# Python 只把 scripts/ 放进搜索路径，找不到 rag / db，所以手动补项目根
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from dotenv import load_dotenv
+
+# 从项目根读 .env；不依赖当前工作目录
+load_dotenv(ROOT / ".env")
+
 from rag.config import Config
 
 logger = logging.getLogger(__name__)
@@ -67,7 +78,7 @@ logger = logging.getLogger(__name__)
 # ── 备份参数 ──────────────────────────────────────────────────────
 
 # 本地备份落盘目录（项目根下的 backups/，已存在）
-BACKUP_DIR: Path = Path(__file__).resolve().parent.parent / "backups"
+BACKUP_DIR: Path = ROOT / "backups"
 
 # 本地保留最近几份，超出的删掉（省 ECS 磁盘）
 KEEP_LOCAL_COPIES: int = 3
@@ -96,7 +107,13 @@ def make_backup_name(prefix: str, suffix: str) -> str:
     Returns:
         str: 完整文件名。
     """
-    # TODO(human): 用 datetime.now().strftime("%Y%m%d_%H%M%S") 拼出文件名
+    # 语法：strftime 按占位符把当前时间拼成字符串
+    # 此刻值：2026-12-25 03:00:05 → "20261225_030005"
+    # 为什么：没有冒号（对象存储 key 友好），且字典序排序 == 时间顺序
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # 语法：f-string 拼接前缀 + 时间戳 + 扩展名
+    # 此刻值例：prefix="pg", suffix="dump" → "pg_20261225_030005.dump"
+    return f"{prefix}_{ts}.{suffix}"
 
 
 def dump_postgres(output_path: Path) -> dict[str, Any]:
@@ -126,6 +143,58 @@ def dump_postgres(output_path: Path) -> dict[str, Any]:
     # TODO(human): 组装 pg_dump 命令列表，用 os.environ.copy() 加 PGPASSWORD，
     #              subprocess.run(capture_output=True, timeout=PG_DUMP_TIMEOUT)，
     #              检查 returncode 和文件大小，组装结果字典
+    # 命令和参数拼成列表；此刻值例：
+    # ["pg_dump", "-h", "127.0.0.1", "-p", "15433", "-U", "postgres", "-d", 
+    #   "personal_assistant", "-Fc", "-f", ".../pg_xxx.dump"]
+    cmd = [
+        "pg_dump",
+        "-h", str(Config.PG_HOST),
+        "-p", str(Config.PG_PORT),
+        "-U", Config.PG_USER,
+        "-d", Config.PG_DATABASE,
+        "-Fc",
+        "-f", str(output_path),
+    ]
+
+    env = os.environ.copy()
+    env["PGPASSWORD"] = Config.PG_PASSWORD or ""
+
+    fail = {"ok": False, "path": str(output_path), "size_bytes": 0}
+
+    try:
+        # subprocess.run 执行外部命令；capture_output 捕获输出
+        # （不要让 pg_dump 的输出直接刷到终端，而是存进 proc.stdout / proc.stderr），
+        #   text=True 转字符串，
+        proc = subprocess.run(
+            cmd, env=env, capture_output=True, text=True, timeout=PG_DUMP_TIMEOUT
+        )   # pg_dump 正常退出 returncode=0；连不上库 returncode 非 0
+        if proc.returncode != 0:
+            # 例：error="pg_dump: error: connection refused..."
+            return {**fail, "error": proc.stderr.strip()[:500]}
+        
+        # 取字节数，例：size=1048560（10MB）
+        size = output_path.stat().st_size if output_path.exists() else 0
+        if size == 0:
+            # 返回码 0 不代表备份有效：极端情况下会产出 0 字节空文件，必须单独拦
+            return {**fail, "error": "pg_dump 返回成功但文件为空"}
+        
+        return {
+            "ok": True,                 # 调用方 run_backup 用它判断这步是否成功、要不要上传
+            "path": str(output_path),   # 上传 OSS 时要知道本地文件在哪（run_backup）
+            "size_bytes": size,         # 能看到备份多大，也用于确认不是 0 字节空文件
+            "error": None,              # 失败时打印原因给 main
+        }
+    except FileNotFoundError:
+        #  服务器上没装 postgresql-client 时会走这里
+        return {**fail, "error": "找不到 pg_dump 命令，请安装 postgresql-client"}
+    except subprocess.TimeoutExpired:
+        # 超过 PG_DUMP_TIMEOUT（600 秒）还没结束
+        return {**fail, "error": f"pg_dump 超过 {PG_DUMP_TIMEOUT}s 未完成"}
+
+
+
+
+
 
 
 def archive_minio_data(output_path: Path, data_dir: Path) -> dict[str, Any]:
@@ -146,8 +215,36 @@ def archive_minio_data(output_path: Path, data_dir: Path) -> dict[str, Any]:
     Returns:
         dict: {"ok": bool, "path": str, "size_bytes": int, "error": str | None}
     """
-    # TODO(human): 用 tarfile.open(output_path, "w:gz") 把 data_dir 整个 add 进去，
-    #              目录不存在时返回 ok=False 而不是抛异常
+    # 语法：Path.exists() 判断目录/文件是否存在
+    # 此刻值：data_dir=/root/assistant/personal_assistant/data/minio，存在 → 跳过这个分支
+    # 为什么：目录不存在时返回失败结果，调用方好汇总，不能抛异常打断整轮备份
+    if not data_dir.exists():   
+        return {
+            "ok": False, "path": str(output_path), "size_bytes": 0,
+            "error": f"MinIO 数据目录不存在: {data_dir}",
+        }
+
+    try:
+        # 语法：with 打开 tar.gz 压缩包，退出自动关闭
+        # 此刻值：在 backups/minio_20261225_030005.tar.gz 里写数据
+        # 为什么：直接打包宿主机挂载目录，不走 MinIO API，避免逐个下载慢和漏元数据
+        with tarfile.open(output_path, "w:gz") as tar:
+            # 语法：tar.add(源目录, arcname=包内名字)
+            # 此刻值：包内路径是 "minio/..."，不是 "/root/assistant/.../minio/..."
+            # 为什么：传 arcname 防止把绝对路径写进包里，不然解压时还原一整棵绝对目录树，容易覆盖错位置
+            tar.add(data_dir, arcname=data_dir.name)
+
+        # 语法：stat().st_size 取文件字节数
+        # 此刻值：例 123456789（约 117MB）
+        # 为什么：把大小回传，main 打印时能直观确认不是 0 字节空包
+        size = output_path.stat().st_size
+        return {"ok": True, "path": str(output_path), "size_bytes": size, "error": None}
+
+    except Exception as exc:
+        # 语法：接住打包过程中的任何异常（磁盘满、权限不足等）
+        # 此刻值：exc = PermissionError("...") → str(exc) 进 error 字段
+        # 为什么：和 dump_postgres 一样不往外抛，让 MinIO 失败不影响其他步骤
+        return {"ok": False, "path": str(output_path), "size_bytes": 0, "error": str(exc)}
 
 
 def upload_to_oss(local_path: Path, remote_key: str) -> dict[str, Any]:
@@ -172,8 +269,41 @@ def upload_to_oss(local_path: Path, remote_key: str) -> dict[str, Any]:
     Returns:
         dict: {"ok": bool, "remote_key": str, "error": str | None}
     """
-    # TODO(human): 读 OSS_* 环境变量，缺失则返回 ok=False 提示未配置；
-    #              用 subprocess 调 ossutil cp（或 oss2 SDK）上传
+    # 此刻值：本机目前两个都没配 → None / None
+    # 为什么：缺配置时提前返回失败，避免 ossutil 打一堆看不懂的报错
+    bucket = os.getenv("OSS_BUCKET")
+    endpoint = os.getenv("OSS_ENDPOINT")
+
+    if not bucket or not endpoint:
+        return {
+            "ok": False, "remote_key": remote_key,
+            "error": "OSS_BUCKET / OSS_ENDPOINT 未配置，跳过上传",
+        }
+
+    # 语法：命令参数拼成字符串列表
+    # 此刻值：["ossutil", "cp", "backups/pg_xxx.dump", "oss://my-bucket/backups/pg_xxx.dump", "-f"]
+    # 为什么：-f 覆盖同名对象不询问；AK/SK 在 ossutil 自己的配置文件里，不经过这里
+    cmd = ["ossutil", "cp", str(local_path), f"oss://{bucket}/{remote_key}", "-f"]
+
+    try:
+        # 语法：subprocess.run 执行外部命令，capture_output 捕获（抓取并输出） stdout/stderr（标准输出和error）
+        # 此刻值：成功时 returncode=0；文件不存在时 FileNotFoundError
+        # 为什么：加超时防止网络卡死导致 cron 任务越堆越多
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=PG_DUMP_TIMEOUT)
+        if proc.returncode != 0:
+            # 语法：stderr.strip()[:500] 去空白并只保留前 500 字符
+            # 此刻值：例 "Error: invalid bucket..."；截断防止错误信息太长
+            # 为什么：ossutil 的失败原因在 stderr 里，返回给 main 打印
+            return {"ok": False, "remote_key": remote_key, "error": proc.stderr.strip()[:500]}
+        return {"ok": True, "remote_key": remote_key, "error": None}
+
+    except FileNotFoundError:
+        # 此刻值：本机没装 ossutil → 走这里
+        # 为什么：给明确提示，不是崩溃的 traceback
+        return {"ok": False, "remote_key": remote_key, "error": "找不到 ossutil 命令"}
+    except subprocess.TimeoutExpired:
+        # 此刻值：网络卡住超过 600s → 走这里
+        return {"ok": False, "remote_key": remote_key, "error": "上传超时"}
 
 
 def prune_old_backups(directory: Path, pattern: str, keep: int) -> list[str]:
@@ -193,6 +323,22 @@ def prune_old_backups(directory: Path, pattern: str, keep: int) -> list[str]:
     """
     # TODO(human): directory.glob(pattern) 取出全部，sorted() 后切掉最后 keep 个，
     #              其余 unlink()，收集被删的文件名返回
+    # glob(通配符) 找出匹配的文件。
+    files = sorted(directory.glob(pattern))
+
+    stale = files[:-keep] if keep > 0 else files
+
+    removed = []
+    for f in stale:
+        try:
+            # unlink()删除单个文件，并记下文件名
+            f.unlink()
+            removed.append(f.name)
+        except OSError as exc:
+            # 万一某个文件删不掉（权限/被占用），记警告跳过，不中断清理
+            logger.warning("删除旧备份失败 %s: %s", f, exc)
+    
+    return removed
 
 
 def run_backup(*, skip_oss: bool = False, skip_minio: bool = False) -> dict[str, Any]:
@@ -213,6 +359,50 @@ def run_backup(*, skip_oss: bool = False, skip_minio: bool = False) -> dict[str,
     """
     # TODO(human): 确保 BACKUP_DIR 存在，依次执行各步并收集结果，
     #              ok = 所有未跳过的步骤都成功
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)   # Path("/root/assistant/personal_assistant/backups") 
+    steps: list[dict[str, Any]] = []
+
+    # PG 导出；此刻值例：产出 backups/pg_20261225_030005.dump
+    pg_result= dump_postgres(BACKUP_DIR / make_backup_name("pg", "dump"))
+    pg_result["step"] = "pg_dump"
+    steps.append(pg_result)     # 值例：[pg_result]（长度 1）
+
+    if not skip_minio:
+        # 值例：/root/assistant/personal_assistant/data/minio
+        minio_dir = Path(os.getenv("MINIO_DATA_DIR", str(ROOT / "data" / "minio")))
+        m = archive_minio_data(BACKUP_DIR / make_backup_name("minio", "tar.gz"), minio_dir)
+        m["step"] = "minio_archive"     # [pg_result, m]（长度 2）
+        steps.append(m) 
+
+    # 此时 steps = [pg结果, minio结果]。
+
+    if not skip_oss:
+        # list(steps) 先拷一份再遍历，防止追加结果后遍历原列表导致无限循环，副本一直不变。
+        # s 第 1 轮是 pg_result 那个字典；第 2 轮是 m 那个字典
+        for s in list(steps):
+            if not s.get("ok"):
+                # 失败步骤没有有效文件，跳过上传.例：PG 失败但 MinIO 成功 → 只传 MinIO）
+                continue
+            local = Path(s["path"])     # 第一轮是 pg；第二轮是 minio
+            up = upload_to_oss(local, f"backups/{local.name}")
+            up["step"] = f"oss_upload:{local.name}"
+            steps.append(up)            # 第一轮给原step追加pg结果即up1，第二轮遍历副本的minio结果，追加 up2
+    
+    # 清理本地旧备份：pg 和 minio 两种模式各保留最近 KEEP_LOCAL_COPIES=3 份
+    # 值例：["pg_20261220_030000.dump", "minio_20261220_030000.tar.gz"]   
+    pruned = prune_old_backups(BACKUP_DIR, "pg_*.dump", KEEP_LOCAL_COPIES)
+    pruned += prune_old_backups(BACKUP_DIR, "minio_*.tar.gz", KEEP_LOCAL_COPIES)
+
+    # all() 要求列表里每个元素都为真才返回 True。
+    # 值例：4 步全 ok → True；任意一步失败 → False（main 据此返回退出码 1）
+    return {
+        "ok": all(s.get("ok") for s in steps),
+        "steps": steps,
+        "pruned": pruned,
+    }
+
+
+
 
 
 def main() -> int:
@@ -224,8 +414,47 @@ def main() -> int:
     Returns:
         int: 进程退出码。
     """
-    # TODO(human): argparse 定义 --skip-oss / --skip-minio，配 logging，
-    #              调 run_backup 并打印每步结果，按 ok 返回退出码
+    # 语法：argparse 解析命令行参数
+    parser = argparse.ArgumentParser(description="PG + MinIO 备份到 OSS")
+    # store_true：传了就是 True；此刻值：先本地验证时传 --skip-oss → True
+    parser.add_argument("--skip-oss", action="store_true", help="只在本地留档，不上传")
+    parser.add_argument("--skip-minio", action="store_true", help="跳过 MinIO 打包")
+    args = parser.parse_args()
+
+    # 语法：配置日志；此刻值例「2026-12-25 03:00:05 [INFO] __main__: ...」
+    # 为什么：cron 重定向到 logs/backup.log 后，靠时间戳定位哪天的备份
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    # 跑主流程；每步结果都在 result["steps"] 里
+    result = run_backup(skip_oss=args.skip_oss, skip_minio=args.skip_minio)
+    # result = {
+    #   "ok": True,
+    #   "steps": [
+    #       {
+    #           "ok": True,
+    #           "path": "/root/assistant/personal_assistant/backups/pg_20261225_135910.dump",
+    #           "size_bytes": 108000,   # 实际约 106K
+    #           "error": None,
+    #           "step": "pg_dump",
+    #       },
+    #   ……
+    # }
+
+
+    # 语法：遍历每步结果打印 OK / FAIL 和错误信息
+    # 此刻值例：「pg_dump: OK」「minio_archive: OK」「oss_upload:pg_xxx.dump: FAIL」+ 错误
+    # s 即 steps[……]
+    for s in result["steps"]:
+        mark = "OK" if s.get("ok") else "FAIL"
+        print(f"  {s.get('step')}: {mark}  {s.get('error') or ''}")
+    if result["pruned"]:
+        print(f"  已清理本地旧备份 {len(result['pruned'])} 份")
+
+    # 退出码 0 全成功 / 1 有步骤失败；cron 靠它决定要不要告警
+    return 0 if result["ok"] else 1
 
 
 if __name__ == "__main__":

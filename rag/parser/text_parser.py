@@ -49,7 +49,7 @@ class TextParser(DocumentParser):
         # TODO(human): 判断 file_type 是否在 self.SUPPORTED_TYPES 中
         return file_type in self.SUPPORTED_TYPES
 
-    def parse(self, data: bytes) -> str:
+    def parse(self, data: bytes, file_type: str | None = None) -> str:
         """用多编码 fallback 解码纯文本文件。
 
         流程与 MarkdownParser.parse() 相同：

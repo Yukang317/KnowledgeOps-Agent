@@ -16,11 +16,14 @@ class DocumentParser(ABC):
     """
 
     @abstractmethod
-    def parse(self, data: bytes) -> str:
+    def parse(self, data: bytes, file_type: str | None = None) -> str:
         """将文件字节解析为纯文本。
 
         Args:
             data: 文件的原始字节内容
+            file_type: 原始文件扩展名（小写，含点号，如 ".docx"）。
+                       DocxParser 用它决定临时文件后缀，让 markitdown 按扩展名识别格式；
+                       其他解析器可忽略。
 
         Returns:
             解析后的纯文本字符串

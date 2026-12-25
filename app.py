@@ -38,10 +38,18 @@ from fastapi.concurrency import run_in_threadpool        # 把同步重活丢线
 from agent.main_graph import run_graph, run_graph_debug
 from agent.state import StateField
 from agent.tools.base import ToolResult
+# 阶段 8.0a：LLM 成本记账表。导入 ensure_table 并改名，启动时和 db.init_db() 一起建表
+# 此刻效果：执行后 PG 里会有 llm_usage 表和 idx_llm_usage_created_at 索引
+from agent.llm_usage import ensure_table as ensure_llm_usage_table
 
 # 阶段 7.3：健康检查 + Trace 指标（供 /api/health、/api/metrics、/monitor 使用）
 from agent.health import get_health_status
 from agent.metrics import get_metrics_summary
+# 阶段 8.0b：结构化日志三件套（都在项目根目录 logging_setup.py）
+#   setup_logging  启动时配置：控制台彩色 + logs/app.log JSON 按天轮转
+#   bind_request_id 每个请求生成/沿用 8 位 request_id，之后日志自动带它
+#   clear_context   每个请求结束时清空上下文，防止 request_id 漏到下一个请求
+from logging_setup import setup_logging, bind_request_id, clear_context
 
 import threading
 
@@ -65,6 +73,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# 阶段 8.0b：每个 HTTP 请求先经过这个中间件（FastAPI 的 @app.middleware("http") 表示拦截所有 HTTP 请求）
+@app.middleware("http")
+async def add_request_id_middleware(request, call_next):
+    # 请求头里带了 X-Request-ID 就沿用（此刻值例："gw-7d1a2b"），没带（.get 返回 None）就自动生成 8 位
+    # 生成/沿用后绑进 contextvars：这个请求处理期间的所有日志自动带上 request_id
+    rid = bind_request_id(request.headers.get("X-Request-ID"))
+    try:
+        # call_next(request)：把请求交给真正的路由处理函数（比如 /chat/graph），返回响应对象
+        response = await call_next(request)
+    finally:
+        # 无论路由正常返回还是抛异常，finally 都执行 → 清掉上下文，防止 request_id 漏到下一个请求
+        clear_context()
+    # 把同一个 ID 写进响应头返回给前端（此刻值例：响应头 X-Request-ID: gw-7d1a2b）
+    # 用户报障时截图里能看到这个 ID，直接去 logs/app.log 里 grep 就能定位这次请求的日志
+    response.headers["X-Request-ID"] = rid
+    return response
 
 # 托管静态文件（JS/CSS 等，避免 CDN 被墙问题）
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -436,7 +462,7 @@ def get_rag_service() -> RagService:
                 all_chunks = vs.query_all(
                     collection_name=Config.MILVUS_CHILD_COLLECTION,
                     filter_expr=f'embedding_model == "{Config.get_embedding_model_name()}"',
-                    output_fields=["child_id", "content"],
+                    output_fields=["child_id", "content", "doc_path_name"],
                 )
                 # all_chunks = [
                 #     {"child_id": "chunk_001", "content": "DeepSeek API 是一个..."},
@@ -448,7 +474,7 @@ def get_rag_service() -> RagService:
                 if all_chunks:
                     bm25.build_index(
                         [c["content"] for c in all_chunks],
-                        [c["child_id"] for c in all_chunks],
+                        [c["doc_path_name"] for c in all_chunks],
                     )
                     print(f"[RAG] BM25 索引已从 Milvus 构建完成，包含 {len(all_chunks)} 个文档")
                 else:
@@ -480,7 +506,7 @@ def get_indexer() -> DocumentIndexer:
             print("[RAG] 索引器初始化完成")
     return _indexer
 
-def update_bm25_after_uploads(chunks_text: list[str], chunk_ids: list[str]) -> None:
+def update_bm25_after_uploads(chunks_text: list[str], doc_ids: list[str]) -> None:
     """文档上传后增量更新 BM25 索引"""
     if _rag_service is None:
         return print("[RAG] RAG 服务未初始化，无法更新 BM25 索引")
@@ -488,7 +514,7 @@ def update_bm25_after_uploads(chunks_text: list[str], chunk_ids: list[str]) -> N
     if chunks_text:
         _rag_service.bm25_index.add_chunks(
             chunks_text,
-            chunk_ids,
+            doc_ids,
         )
 
 
@@ -505,7 +531,7 @@ def index():
 # 健康检查
 @app.get("/api/health")
 def api_health():
-    """GET /api/health：检查 PG / Milvus / MinIO / LLM / Embedding 五项依赖。
+    """GET /api/health：检查 PG / Milvus / MinIO / LLM / Embedding / 检查点存储 六项依赖。
     
     返回示例：
       {"status": "ok", "generated_at": "...", "checks": {...}}
@@ -681,20 +707,33 @@ def get_messages(session_id: str):
     return messages_list
 
 
-def _increment_bm25_for_document(object_key: str) -> None:
-    """把刚上传文档的子块加入内存 BM25 索引（同步函数，由线程池调用）。"""
+def _increment_bm25_for_document(object_key: str, file_md5: str, is_update: bool = False) -> None:
+    """把刚上传文档的子块加入内存 BM25 索引（同步函数，由线程池调用）。
+
+    当同名文档被更新时：
+      1. 内存 BM25 还留着旧版本的 chunk，必须先按 object_key 移除；
+      2. Milvus 的 delete 是最终一致（延迟可见），刚删掉的旧行短时间内仍可能被查到，
+         所以查询时必须带上 doc_md5 == 本次文件 md5，只取新版本的行。
+    """
     if _rag_service is None:
         return
     vs = _rag_service.vector_retriever.vector_store
     child_chunks = vs.query_all(
         collection_name=Config.MILVUS_CHILD_COLLECTION,
-        filter_expr=f"doc_path_name == {json.dumps(object_key)}",
+        filter_expr=(
+            f"doc_path_name == {json.dumps(object_key)} "
+            f"and doc_md5 == {json.dumps(file_md5)}"
+        ),
         output_fields=["child_id", "content"],
     )
     if child_chunks:
+        if is_update:
+            # BM25 的 doc_id 存的是 object_key，直接按它移除旧版本全部 chunk
+            _rag_service.bm25_index.remove_by_doc_ids([object_key])
+        # 每个 chunk 的 doc_id 都是这篇文档的 object_key
         update_bm25_after_uploads(
             [c["content"] for c in child_chunks],
-            [c["child_id"] for c in child_chunks],
+            [object_key] * len(child_chunks),
         )
 
 
@@ -743,7 +782,12 @@ async def upload_document(file: UploadFile = File(...)):
     # 4. 如果 RAG 服务已初始化，增量更新 BM25 索引（重建分词同样丢线程池）
     if _rag_service is not None:
         try:
-            await run_in_threadpool(_increment_bm25_for_document, result["object_key"])
+            await run_in_threadpool(
+                _increment_bm25_for_document,
+                result["object_key"],
+                result["file_md5"],
+                result["status"] == "updated",
+            )
         except Exception as e:
             print(f"[RAG] 上传后 BM25 更新失败（不影响上传本身）: {e}")
 
@@ -791,17 +835,8 @@ def _delete_document_sync(object_key: str) -> dict:
     #    复用 _rag_service 内部的 vector_store，不重复 new
     if _rag_service is not None:
         try:
-            vs = _rag_service.vector_retriever.vector_store
-            # 在 Milvus 删除之前查出该文档的所有 child_id
-            child_chunks = vs.query_all(
-                collection_name=Config.MILVUS_CHILD_COLLECTION,
-                filter_expr=f"doc_path_name == {json.dumps(object_key)}",
-                output_fields=["child_id"],
-            )
-            child_ids_to_remove = [c["child_id"] for c in child_chunks]
-            if child_ids_to_remove:
-                removed = _rag_service.bm25_index.remove_by_doc_ids(child_ids_to_remove)
-                print(f"[RAG] BM25 已移除 {removed} 个 chunk（文档: {object_key}）")
+            removed = _rag_service.bm25_index.remove_by_doc_ids([object_key])
+            print(f"[RAG] BM25 已移除 {removed} 个 chunk（文档: {object_key}）")
         except Exception as e:
             print(f"[RAG] BM25 移除失败（不影响删除本身）: {e}")
 
@@ -829,7 +864,14 @@ def _delete_document_sync(object_key: str) -> dict:
 # ── 启动入口 ─────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    db.init_db()
-    print("[启动] SQLite 数据库已初始化（messages + documents）")
+    # 阶段 8.0b：先配日志（之后所有日志走 logs/app.log JSON + 控制台；只调一次）
+    # 此刻效果：挂上文件 handler（TimedRotatingFileHandler）+ 控制台 handler 到 root logger
+    setup_logging()
+    db.init_db()  # 建业务表 sessions / messages / documents（已存在则跳过）
+    # 阶段 8.0a：llm_usage 表单独建（建表失败直接抛出，启动时就暴露 PG 问题）
+    # 此刻效果：PG 里出现 llm_usage 表 + created_at 索引
+    ensure_llm_usage_table()
+    print("[启动] 数据库已初始化（messages + documents + llm_usage）")
     print("[启动] RAG 服务采用懒加载，首次 RAG 请求时初始化（连接 Milvus + 加载 BGE + 构建 BM25）")
+    # 启动 Web 服务：监听 0.0.0.0:1000；单 worker（日志轮转的「单 worker 假设」）就在这行保证
     uvicorn.run(app, host="0.0.0.0", port=1000)

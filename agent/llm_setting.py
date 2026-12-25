@@ -36,6 +36,22 @@ from tenacity import (
 )
 from rag.config import Config
 
+# 阶段 8.0a：成本熔断 + 记账（都在 agent/llm_usage.py 里，这里导入后在 invoke_llm 里调用）
+from agent.llm_usage import (
+    # 一次调用的用量快照 dataclass：此刻值例 UsageRecord(model="deepseek-chat", prompt_tokens=1000, ...)
+    UsageRecord,
+    # 熔断检查：内部 today_cost() 查今日累计，>= budget（默认 0.5 元）就抛 BudgetExceededError
+    check_daily_budget,
+    # token 数 → 人民币：estimate_cost(1000, 800, 500) → 0.00456（元）
+    estimate_cost,
+    # 从 AIMessage 抠 (prompt_tokens, cache_hit_tokens, completion_tokens)：此刻值例 (1000, 800, 500)
+    extract_usage,
+    # 把 UsageRecord 写进 PG 的 llm_usage 表；内部吞掉所有异常只记 WARNING，不往外抛
+    record_usage,
+)
+
+
+
 logger = logging.getLogger(__name__)
 
 # ── 重试 / 超时参数（后续可迁到 Config，8.0a 先放这里）────────────
@@ -99,9 +115,9 @@ def reset_llm() -> None:
     _llm = None
 
 def _is_retryable(exc: BaseException) -> bool:
-    """判断异常是否值得重试（网络抖动 / 限流 / 超时）。
+    """判断异常是否值得重试（如可以重试的网络抖动 / 限流 / 超时）。
 
-    不重试 4xx 业务错误（如 invalid_api_key），那些重试也救不了。
+    不重试 4xx 业务错误（如 API Key 错、内容违规、超预算），因为重试也救不了。
     """
     if isinstance(exc, (APITimeoutError, APIConnectionError, RateLimitError)):
         return True
@@ -136,6 +152,8 @@ def invoke_llm(
     messages: list[BaseMessage],
     *,
     model: BaseChatModel | None = None,
+    session_id: str | None = None,  # 新增：来源会话 ID，写进 llm_usage 表便于归因；不传就是 None
+    node_name: str | None = None,   # 新增：来源节点名（router/task_planner/…）；不传就是 None
     **kwargs: Any,
 ):
     """项目统一的 LLM 调用入口：单例 + 重试 + 超时。
@@ -156,15 +174,57 @@ def invoke_llm(
         APITimeoutError / APIConnectionError / RateLimitError: 重试耗尽后抛出
         其他异常: 不重试，直接抛出（如认证失败、内容审核拒绝）
     """
+    # 熔断检查放在函数最开头：超预算时连 LLM 单例都不用初始化（get_llm() 不会被调用）、请求根本不发出去。
+    # 它位于 _invoke_with_retry（被 @retry 包住的那层）外面，所以 tenacity 重试 3 次时只查这一次 PG。
+    # 此刻行为：今天已花 0.523 元 >= 预算 0.5 元 → 这里抛 BudgetExceededError，后面的代码不会执行
+    check_daily_budget()
+
+    # 用传入的 model（测试 mock）或全局单例；此刻值：model=None → llm=ChatOpenAI 单例
     llm = model if model is not None else get_llm()
 
     try:
-        return _invoke_with_retry(llm, messages, **kwargs)
+        # 把返回值先接住，不再直接 return——后面要拿它记账
+        # 此刻值例：response = AIMessage(content="你好", usage_metadata={"input_tokens": 1000, "output_tokens": 500, ...})
+        # _invoke_with_retry 内部就是 model.invoke(messages, **kwargs)，外加 @retry 自动重试
+        response = _invoke_with_retry(llm, messages, **kwargs)
     except Exception as exc:
         # 不可重试的异常：记录后原样抛出，由上层节点决定如何降级
+        # 此刻值例：exc=ValueError("invalid api key") → _is_retryable 返回 False → 记 ERROR 后 raise
         if not _is_retryable(exc):
             logger.error("LLM 调用失败（不可重试）: %s", exc)
-        raise
+        raise  # 裸 raise：把 # 上面的原异常原样向上抛（调用方节点用 try 降级）
+
+    # 只有成功拿到 response 才走到这里记账（调用失败就不写记录）
+    try:
+        # extract_usage 返回三元组（输入总数, 缓存命中数, 输出数）；此刻值示例：(1000, 800, 500)
+        prompt_tokens, cache_hit_tokens, completion_tokens = extract_usage(response)
+        # 按价目表折成人民币；此刻值示例：(1000, 800, 500) → 0.00456 元
+        cost_yuan = estimate_cost(prompt_tokens, cache_hit_tokens, completion_tokens)
+        # record_usage 内部已吞异常；这里构造 UsageRecord 并写入 PG 的 llm_usage 表
+        # 此刻插入的行例：("deepseek-chat", 1000, 800, 500, 0.00456, "sess-123", "router")
+        record_usage(
+            UsageRecord(
+                # 真实 ChatOpenAI 有 model_name="deepseek-chat"；测试假 model 可能没有该属性 → getattr 返回 None
+                # → or 后面回退 Config.LLM_MODEL（此刻值例："deepseek-chat"）
+                model=getattr(llm, "model_name", None) or Config.LLM_MODEL,
+                prompt_tokens=prompt_tokens,          # 此刻值例：1000
+                cache_hit_tokens=cache_hit_tokens,    # 此刻值例：800
+                completion_tokens=completion_tokens,  # 此刻值例：500
+                cost_yuan=cost_yuan,                  # 此刻值例：0.00456
+                session_id=session_id,                # 此刻值例："sess-123" 或 None（没传）
+                node_name=node_name,                  # 此刻值例："router" 或 None（没传）
+            )
+        )
+    except Exception as exc:
+        # 额外兜一层：record_usage 自己不会抛，但 extract_usage / estimate_cost
+        # 万一意外出错，回复已经拿到了，绝不能让统计把成功对话变成失败
+        logger.warning("LLM 用量记账失败（已忽略）: %s", exc)
+
+    # 把原始响应原样返回，调用方行为不变；此刻返回值例：AIMessage(content="你好", ...)
+    return response
+
+
+
 
 def invoke_llm_safe(
     messages: list[BaseMessage],

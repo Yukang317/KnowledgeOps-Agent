@@ -80,7 +80,7 @@ class MainState(TypedDict):
     - 用户输入: session_id, user_question
     - 上下文: history_messages, memory_context (load_context 节点写入)
     - 路由结果: intent, target_tool (intent_route 节点写入)
-    - 工具执行: tool_results (Annotated + add reducer，追加而非覆盖)
+    - 工具执行: tool_results (普通 list，覆盖语义，无 reducer)
     - 循环控制: turn_count, need_continue (阶段 6.2 启用)
     - 最终输出: final_response (result_synthesis 节点写入)
     """
@@ -92,7 +92,10 @@ class MainState(TypedDict):
     trace_id: NotRequired[str]
 
     # ── 上下文 ──
-    history_messages: Annotated[list[BaseMessage], add_messages]    # 最近 20 条历史消息（load_context 节点写入）
+    # history_messages: Annotated[list[BaseMessage], add_messages]    # 最近 20 条历史消息（load_context 节点写入）
+    # 覆盖语义（没有 reducer）：每轮 load_context 返回什么，State 里就是什么，正好等于 PG 里读出来的那一份
+    # 此刻值例：[HumanMessage(content="上一轮问题"), AIMessage(content="上一轮回答")]
+    history_messages: list[BaseMessage]
     memory_context: str          # MEMORY.md 文件内容，用户画像与偏好
 
     # ── 路由结果 ──
@@ -100,7 +103,9 @@ class MainState(TypedDict):
     target_tool: str | None      # 目标工具名，对应 TOOLS 注册表的 key，无工具时为 None
 
     # ── 工具执行 ──
-    tool_results: Annotated[list, add]  # 工具调用结果列表，add reducer 追加而非覆盖
+    # 覆盖语义（没有 reducer）：每轮 tool_execute 返回完整列表；本轮多次调用的累加在 tool_execute 函数内部循环里完成
+    # 此刻值例：[{"tool": "rag_search", "success": True, "data": "..."}]；闲聊轮由 _invoke_with_trace 入口传 [] 清空
+    tool_results: list
 
     # ── 循环控制 ──
     turn_count: int              # 当前 while-true 循环次数（阶段 6.1 用不上，6.2 启用）

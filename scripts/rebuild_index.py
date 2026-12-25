@@ -56,7 +56,14 @@ import argparse
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Any
+
+# 项目根目录（personal_assistant/）；直接 `uv run scripts/rebuild_index.py` 时，
+# Python 只会把 scripts/ 加进搜索路径，找不到 db / rag，所以手动补上项目根
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from db import list_documents
 from rag.indexer import DocumentIndexer
@@ -82,7 +89,18 @@ def list_source_documents(only: str | None = None) -> list[dict[str, Any]]:
             id / filename / file_type / object_key / file_md5 / ... 字段。
             only 指定但没找到时返回空列表。
     """
-    # TODO(human): 调 db.list_documents()，若 only 非空则过滤出 object_key 匹配的那一条
+    # 复用 db.py:316 的现成台账查询；返回每条含 object_key / filename 等字段
+    docs = list_documents()
+
+    # 此刻值：--only "documents/2026/09/学习笔记.md" 时只留匹配那一条
+    # 为什么：调试单个文档时不用全量重建，避免误伤其他文档
+    if only:
+        docs = [d for d in docs if d["object_key"] == only]
+        if not docs:
+            # 调用方看到空列表时能知道是「没找到」而不是「台账为空」
+            logger.warning("台账里没有 object_key = %s 的文档", only)
+
+    return docs
 
 
 def confirm_destructive(count: int, assume_yes: bool) -> bool:
@@ -101,8 +119,23 @@ def confirm_destructive(count: int, assume_yes: bool) -> bool:
     Returns:
         bool: True 表示继续，False 表示用户取消。
     """
-    # TODO(human): assume_yes 为真直接返回 True；
-    #              否则 print 警告信息 + input() 要求输入 "yes"，匹配才返回 True
+    # --yes 时跳过交互，给 cron 用
+    # 为什么：自动任务里没人能敲键盘，不跳过就会卡死
+    if assume_yes:
+        return True
+
+    # 此刻值：count=66 时显示「即将清空 Milvus 向量库，并重建 66 个文档的索引」
+    # 为什么：把不可逆后果说清楚，给人两秒钟反应时间
+    print(f"\n⚠️  即将清空 Milvus 向量库，并重建 {count} 个文档的索引。")
+    print("    重建期间检索功能不可用。")
+    print("    若 MinIO 同时异常，数据将无法恢复。")
+
+    # 要求完整打 yes 而不是 y，防止手滑确认；大小写和空格都容错
+    answer = input('    确认请输入 "yes"：').strip().lower()
+
+    # 此刻值："yes" → True；"y" / "no" / 空串 → False
+    # 调用方靠这个布尔值决定是继续还是打印「已取消」并返回退出码 2
+    return answer == "yes"
 
 
 def reset_collections(store: MilvusVectorStore) -> None:
@@ -124,6 +157,15 @@ def reset_collections(store: MilvusVectorStore) -> None:
     """
     # TODO(human): 遍历 list_source_documents() 的每个 object_key，
     #              调 store.delete_by_doc_path(object_key)，最后 store.flush()
+    # PG 台账里的全部文档
+    docs = list_source_documents()
+    for doc in docs:
+        # 复用已有的按文档删除方法，vector_store.delete_by_doc_path(路径)，删该文档的父子集合里的向量块
+        store.delete_by_doc_path(doc["object_key"])     # ===仅发指令===
+    
+    # 把 父子集合里所有还没落盘的改动（新增+删除的指令）整理写进磁盘，即刷盘（把暂存的改动写进磁盘）
+    store.flush()
+    logger.info("已经清空 %d 个文档的向量", len(docs))
 
 
 def rebuild_one(
@@ -156,6 +198,37 @@ def rebuild_one(
     # TODO(human): try 里 minio.download(object_key) 拿字节，
     #              再 indexer.index_document(file_data, filename)，组装成功结果；
     #              except 里 logger.error 后返回 ok=False 和错误字符串
+    # 此刻值例：object_key="documents/2026/12/笔记.md"、filename="笔记.md"
+    object_key = doc["object_key"]
+    filename = doc["filename"]
+
+    try:
+        # 返回文件原始字节，例：file_data = b"%PDF-1.4..." 或 Markdown 的 UTF-8 字节
+        file_data = minio.download(object_key)
+        # 走完整索引管线：解析-分块-向量化-写Milvus，值例：{"parent_count": 8, "child_count": 35, ...}
+        result = indexer.index_document(file_data, filename)
+
+        # 这个函数的返回值会被 rebuild_all 汇总；ok=True 表示这篇成功
+        return {
+            "object_key": object_key,
+            "ok": True,
+            "parent_count": result.get("parent_count", 0),
+            "child_count": result.get("child_count", 0),
+            "error": None,
+        }
+    except Exception as exc:
+        # 例：exc = RuntimeError("embedding timeout") → error="embedding timeout"
+        logger.error("重建失败 %s: %s", object_key, exc)
+        return {
+            "object_key": object_key,
+            "ok": False,
+            "parent_count": 0,
+            "child_count": 0,
+            "error": str(exc),
+        }
+
+
+
 
 
 def rebuild_all(
@@ -181,6 +254,55 @@ def rebuild_all(
     #              否则 new 出 indexer/minio/store，先 reset_collections，
     #              再循环 rebuild_one 并打印「[i/total] 文件名 → 结果」，
     #              最后汇总成功失败数和耗时
+    # 文档总数；开始时刻（秒）
+    total = len(docs)
+    started = time.time()   # 例：1766602805.12
+
+    if dry_run:
+        # dry-run 只把「会重建哪些文档」打出来，不连 Milvus/MinIO，也不删任何数据
+        print(f"\n[dry_run] 将重建 {total} 个文档：")
+        for i, doc in enumerate(docs, 1):
+            print(f" [{i}/{total}] {doc['filename']}  ({doc['object_key']})")
+        # 返回统一结构的汇总；succeeded=0 表示还没开始真正建文档
+        return {
+            "total": total,
+            "succeeded": 0,
+            "failed": 0,
+            "elapsed_sec": 0.0,
+            "failures": [],
+        }
+    
+    # 语法：创建实例；这两行会很重（连 Milvus、连 MinIO、初始化 embedding），必须在循环外只做一次
+    indexer = DocumentIndexer()       # 内部已建好 vector_store 和 minio 连接
+    minio=MinioClient()
+
+    # 复用 indexer 已经建好的 Milvus 连接。清空Milvus并重建集合
+    reset_collections(indexer.vector_store)
+
+    results = []
+    for i, doc in enumerate(docs, 1):
+        # 每个文档单独try和重建
+        r = rebuild_one(indexer, minio, doc)
+        mark = "OK" if r["ok"] else "FAIL"
+        detail = "" if r["ok"] else f" {r['error']}"
+        # 输出进度，防止用户认为卡死按 ctrl + c，那样会停在「删完了只建一半」的最糟状态
+        print(f" [{i}/{total}] {doc['filename']} -> {mark}{detail}")
+        results.append(r)
+    
+    # 全部建完再刷一次盘，确保新向量落盘
+    indexer.vector_store.flush()
+
+    # 此刻值例：1 个失败 → [{"object_key": "...", "ok": False, "error": "..."}]
+    failures = [r for r in results if not r["ok"]]
+    return {
+        "total": total,
+        "succeeded": total - len(failures),
+        "failed": len(failures),
+        "elapsed_sec": round(time.time() - started, 1),
+        "failures": failures,
+    }
+
+
 
 
 def main() -> int:
@@ -193,9 +315,53 @@ def main() -> int:
     Returns:
         int: 进程退出码。
     """
-    # TODO(human): argparse 定义 --dry-run / --yes / --only 三个参数，
-    #              配 logging.basicConfig，调 list_source_documents →
-    #              confirm_destructive → rebuild_all，按结果返回退出码
+    # 语法：argparse.ArgumentParser 解析命令行参数
+    parser = argparse.ArgumentParser(description="向量库全量重建")
+    # action="store_true"：传了 --dry-run 就是 True，没传是 False
+    parser.add_argument("--dry-run", action="store_true", help="只打印计划，不动 Milvus")
+    # 自动任务里跳过交互确认；此刻值：传了 --yes → True
+    parser.add_argument("--yes", action="store_true", help="跳过二次确认（cron 用）")
+    # default=None：没传 --only 时为 None，表示全量
+    parser.add_argument("--only", default=None, help="只重建指定的 object_key")
+    args = parser.parse_args()
+
+    # 语法：logging.basicConfig 配置根日志格式
+    # 此刻值：例「2026-12-25 03:00:01 [INFO] __main__: 已清空 66 个文档的向量」
+    # 为什么：脚本直接跑在终端，日志要带时间戳，方便事后对照 runbook
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    # 先读台账：--only 时只拿一个文档；此刻值例：66 条或 1 条
+    docs = list_source_documents(args.only)
+    if not docs:
+        print("台账里没有可重建的文档。")
+        return 0
+
+    # dry-run 不动数据所以不用确认；真正删数据前必须过一次确认
+    # 如果不是 dry-run，并且用户没有确认 → 才进取消分支。
+    if not args.dry_run and not confirm_destructive(len(docs), args.yes):
+        print("已取消。")
+        # 退出码 2 表示人为取消：cron 看到 2 不该发告警
+        return 2
+
+    # 主流程；dry-run 时只打印不连接 Milvus/MinIO
+    summary = rebuild_all(docs, dry_run=args.dry_run)
+
+    # 语法：f-string 里可以换行拼接；输出统一汇总
+    # 此刻值例：共 66 个，成功 65，失败 1，耗时 312.4s
+    print(
+        f"\n完成：共 {summary['total']} 个，"
+        f"成功 {summary['succeeded']}，失败 {summary['failed']}，"
+        f"耗时 {summary['elapsed_sec']}s"
+    )
+    # 把每个失败文档和原因单独打出来，方便复制去排查
+    for f in summary["failures"]:
+        print(f"  失败：{f['object_key']}  {f['error']}")
+
+    # 退出码 1 表示有文档失败，cron 看到 1 要告警
+    return 1 if summary["failed"] else 0
 
 
 if __name__ == "__main__":

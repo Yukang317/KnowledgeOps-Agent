@@ -451,13 +451,13 @@ def _init_rag_service() -> RagService:
     all_chunks = vs.query_all(
         collection_name=Config.MILVUS_CHILD_COLLECTION,
         filter_expr=f'embedding_model == "{embedding_model}"',
-        output_fields=["child_id", "content", "doc_name"],
+        output_fields=["child_id", "content", "doc_path_name"],
     )
 
     # 3. 构建 BM25 索引（全量语料库）
     bm25 = BM25Index(language="zh")
     texts = [c["content"] for c in all_chunks]
-    ids = [c["child_id"] for c in all_chunks]
+    ids = [c["doc_path_name"] for c in all_chunks]
     bm25.build_index(texts, ids)
 
     # 4. 创建向量检索器 + 融合器

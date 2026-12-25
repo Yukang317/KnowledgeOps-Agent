@@ -50,7 +50,7 @@ class DocxParser(DocumentParser):
         # TODO(human): 判断 file_type 是否在 self.SUPPORTED_TYPES 中
         return file_type in self.SUPPORTED_TYPES
 
-    def parse(self, data: bytes) -> str:
+    def parse(self, data: bytes, file_type: str | None = None) -> str:
         """将 Office 文档字节转为 Markdown 文本。
 
         流程：
@@ -62,30 +62,42 @@ class DocxParser(DocumentParser):
 
         Args:
             data: Office 文件的原始字节
-
+            file_type: 原始扩展名，如 ".docx"。markitdown 按扩展名选转换器，
+                       所以临时文件必须保留正确后缀，不能固定 .tmp
         Returns:
             Markdown 格式的文本
 
         Raises:
             ImportError: markitdown 未安装
-            ValueError: 文件内容无法解析
+            ValueError: file_type 不属于支持的 Office 类型，或文件内容无法解析
         """
-        # TODO(human): 1. from markitdown import MarkItDown（按需导入）
+        # 1. 确定临时文件后缀：优先用调用方传下来的原始扩展名；
+        #    file_type 为 None 时兜底 .docx（兼容直接调用 DocxParser().parse(data) 的场景）
+        if file_type is None:
+            suffix = ".docx"
+        elif file_type in self.SUPPORTED_TYPES:
+            suffix = file_type
+        else:
+            # 非法扩展名不能默默当 docx 解析，否则会把错误数据交给 markitdown
+            raise ValueError(f"DocxParser 不支持的文件类型: {file_type}")
+
+        # 按需导入 markitdown，不在模块导入时加载
         from markitdown import MarkItDown
 
-        # 2. 创建临时文件（可以用 .tmp 后缀，markitdown 会自动检测格式）
-        #    用 tempfile.NamedTemporaryFile(suffix=".tmp", delete=False)
-        #    写入 data 字节
-        tmp = tempfile.NamedTemporaryFile(suffix=".tmp", delete=False)
+        # 2. 创建临时文件：delete=False 让文件在句柄关闭后仍可按路径交给 markitdown；
+        #    后缀必须正确，否则 markitdown 可能选不到对应转换器
+        tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+        tmp_path = Path(tmp.name)
+        tmp.close()  # 只借它生成唯一文件名，句柄立刻关掉，避免文件占用/句柄泄漏
         try:
-            tmp_path = Path(tmp.name)
+            # 写入原始字节，markitdown 从临时文件读取
             tmp_path.write_bytes(data)
 
             md = MarkItDown()
-            result = md.convert(str(tmp_path)) # 传入文件路径字符串
-        # 4. 取 result.text_content 作为输出
+            result = md.convert(str(tmp_path))  # 传入文件路径字符串
+            # 4. 取 result.text_content 作为输出
             return result.text_content
-        # 5. finally 清理临时文件
+        # 5. finally 清理临时文件（成功或抛异常都会执行）
         finally:
             self._cleanup_temp_file(tmp_path)
 

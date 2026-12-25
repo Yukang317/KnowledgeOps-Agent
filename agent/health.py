@@ -2,7 +2,7 @@
 agent/health.py — 依赖健康检查（阶段 7.3）
 
 逐项探测 Agent / RAG 依赖的外部服务，供 GET /api/health 和监控页使用。
-postgresql、milvus、minio、llm、embedding
+postgresql、milvus、minio、llm、embedding、checkpointer
 
 数据流：
   Config(.env) 读连接参数
@@ -257,6 +257,75 @@ def check_embedding() -> dict[str, Any]:
     )
 
 
+
+def check_checkpointer() -> dict[str, Any]:
+    """检查点存储探活：把 checkpointer_health() 包装成 health.py 标准结果格式。
+
+    返回的 dict 和 check_postgresql() 等 5 项同款（供 /api/health 的 checks 汇总）：
+    Return:
+      成功例：{"ok": True, "latency_ms": 2, "message": "pool=2/2",
+                "pool_size": 2, "pool_available": 2}
+      失败例：{"ok": False, "latency_ms": 1, "message": "connection refused",
+                "pool_size": 0, "pool_available": 0}
+    """
+    # 语法：time.monotonic() 返回一个只增不减的秒数（浮点）
+    # 此刻值：例 12345.678，用来最后算 latency_ms
+    # 为什么：health 每项都要报耗时，监控页显示成「2 ms」
+    t0 = time.monotonic()
+
+    try:
+        # 语法：函数内 import，只有真执行到这一行才加载 agent/checkpointer.py
+        # 此刻值：拿到 agent/checkpointer.py:252 的 checkpointer_health 函数对象
+        # 为什么：health.py 顶层保持轻量；测试里 patch("agent.checkpointer.checkpointer_health")
+        #          也能命中这里（若放顶层 import 则 patch 不到）
+        from agent.checkpointer import checkpointer_health
+
+        # 语法：调用函数，拿到 dict
+        # 此刻值：PG 正常例 {"ok": True, "pool_size": 2, "pool_available": 2, "error": None}
+        #          PG 挂了例 {"ok": False, "pool_size": 0, "pool_available": 0, "error": "connection refused"}
+        # 为什么：checkpointer_health() 自己已吞掉异常（agent/checkpointer.py:283-292），
+        #          这里只负责把它的返回格式转成 health.py 的标准格式
+        raw = checkpointer_health()
+
+        # 语法：.get(键) 取不到返回 None；bool() 转成 True/False
+        # 此刻值：raw["ok"] 是 True/False → ok 还是 True/False
+        # 为什么：防止底层返回缺字段或 None，后面拼 message 时不会炸
+        ok = bool(raw.get("ok"))
+
+        # 语法：.get(键, 默认值) 取不到用 0；`or 0` 把 None 也统一成 0
+        # 此刻值：成功例 2 和 2；失败例 0 和 0
+        # 为什么：排查时靠这两个数看连接池是否被占满（总共几条、空闲几条）
+        pool_size = int(raw.get("pool_size", 0) or 0)
+        pool_available = int(raw.get("pool_available", 0) or 0)
+
+        # 语法：f-string 拼字符串；三元表达式「A if 条件 else B」二选一
+        # 此刻值：成功例 "pool=2/2"；失败例 "connection refused"（raw["error"] 的值）
+        # 为什么：static/monitor.html:242 只显示 message，把池占用或错误原文拼进这一句
+        msg = f"pool={pool_size}/{pool_available}" if ok else str(raw.get("error") or "unknown")
+
+        # 语法：_result() 拼标准 dict；关键字参数会原样并进 dict
+        # 此刻值：例 {"ok": True, "latency_ms": 2, "message": "pool=2/2",
+        #              "pool_size": 2, "pool_available": 2}
+        # 为什么：6 个 check_* 都返回同一格式，get_health_status() 才能统一汇总给监控页
+        return _result(
+            ok,                             # 此刻值例 True → 绿点；False → 红点
+            _elapsed_ms(t0),                # 此刻值例 2（毫秒）
+            msg,                            # 此刻值例 "pool=2/2"
+            pool_size=pool_size,            # 此刻值例 2
+            pool_available=pool_available,  # 此刻值例 2
+        )
+
+    except Exception as e:
+        # 语法：except Exception 接住一切普通异常，e 是异常对象
+        # 此刻值：e = RuntimeError("boom") 时 str(e) == "boom"
+        # 为什么：兜底。哪怕 import 失败或 checkpointer_health 意外抛异常，
+        #          也只返回 ok=False，不能让整个 /api/health 接口变成 500
+        return _result(False, _elapsed_ms(t0), str(e))
+
+
+
+
+
 # ── 统一入口（app.py 调用这个函数）──────────────────────────────────
 
 CHECK_TIMEOUT_SEC = 8   # 整个健康检查最多等待秒数（全局 deadline）
@@ -268,12 +337,15 @@ CHECKS = {
     "minio": check_minio,
     "llm": check_llm,
     "embedding": check_embedding,
+    # 阶段 8.0a 遗留（12/24 补）：检查点持久化存储（PostgresSaver 三张表）的连通性
+    # 此刻值：函数对象；由 get_health_status() 丢进线程池后才真正执行
+    "checkpointer": check_checkpointer,
 }
 
 
 
 def get_health_status() -> dict[str, Any]:
-    """运行全部 5 项依赖检查，组装成健康检查总结果。
+    """运行全部 6 项依赖检查，组装成健康检查总结果。
     
     在 app.py 里这样用：
         @app.get("/api/health")
@@ -292,14 +364,17 @@ def get_health_status() -> dict[str, Any]:
               "minio":     {"ok": true, "latency_ms": 2, "message": "..."},
               "llm":       {"ok": true, "latency_ms": 120, "message": "..."},
               "embedding": {"ok": true, "latency_ms": 80, "message": "..."},
+              "checkpointer": {"ok": true, "latency_ms": 2, "message": "pool=2/2", "pool_size": 2, "pool_available": 2},
           },
         }
-    
+
     意思解读：
-      - status = "ok"     → 全部 5 项都通过，系统完全健康
+      - status = "ok"     → 全部 6 项都通过，系统完全健康
       - status = "degraded" → 至少一项失败，系统部分功能受限但不一定完全挂
     """
-    executor = ThreadPoolExecutor(max_workers=5)
+    # max_workers 跟着 CHECKS 的项数走：现在 6 项（原写死 5，加第 6 项时会排队多等）
+    # 此刻值：6
+    executor = ThreadPoolExecutor(max_workers=len(CHECKS))
     checks: dict[str, Any] = {}
     try:
         # executor.submit(fn)把拿到的函数 fn 交给线程池执行 → 立刻返回一个 Future（取餐号）。

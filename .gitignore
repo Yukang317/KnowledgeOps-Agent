@@ -22,4 +22,6 @@ logs/
 # 临时文件 & 备份
 临时终端输出记录.txt
 备份/
+backups/
+docs/CLAUDE备份.md
 *.bak

@@ -45,7 +45,7 @@ class MarkdownParser(DocumentParser):
         # TODO(human): 判断 file_type 是否在 self.SUPPORTED_TYPES 中
         return file_type in self.SUPPORTED_TYPES
 
-    def parse(self, data: bytes) -> str:
+    def parse(self, data: bytes, file_type: str | None = None) -> str:
         """用多编码 fallback 解码 Markdown 文件。
 
         流程：
