@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>灌库工作台 · Personal Assistant</title>
+  <style>
+    :root {
+      --bg: #f5f1e8;
+      --paper: #fffdf7;
+      --ink: #1d2a24;
+      --muted: #6b746c;
+      --line: #d8d2c3;
+      --accent: #1f6f5c;
+      --accent-soft: #e2f0ea;
+      --warn: #a35b1c;
+      --danger: #a83232;
+      --mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+      --serif: "Noto Serif SC", "Songti SC", Georgia, serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(31,111,92,.08), transparent 36%),
+        radial-gradient(circle at 88% 0%, rgba(163,91,28,.07), transparent 32%),
+        var(--bg);
+      color: var(--ink);
+      font-family: var(--serif);
+      min-height: 100vh;
+    }
+    a { color: var(--accent); }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px;
+      padding: 28px clamp(18px, 4vw, 56px) 14px;
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 { margin: 0; font-size: clamp(24px, 3vw, 36px); letter-spacing: .04em; }
+    header .eyebrow { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: .12em; text-transform: uppercase; }
+    header nav { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: clamp(16px, 2.5vw, 32px);
+      padding: 24px clamp(18px, 4vw, 56px) 60px;
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+    @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 10px 30px rgba(29,42,36,.05);
+    }
+    .card h2 {
+      font-size: 18px;
+      margin: 0 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .card h2 .tag { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: normal; }
+    .stack { display: grid; gap: 18px; }
+    .upload { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    input[type="file"] { font-family: var(--mono); font-size: 12px; flex: 1; min-width: 220px; }
+    button {
+      font-family: var(--mono);
+      font-size: 13px;
+      border: 1px solid var(--ink);
+      background: var(--ink);
+      color: var(--paper);
+      padding: 9px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: transform .12s ease, opacity .12s ease;
+    }
+    button:hover:not(:disabled) { transform: translateY(-1px); }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    button.secondary { background: transparent; color: var(--ink); }
+    button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+    .hint { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .status-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(31,111,92,.25);
+    }
+    .badge.waiting { background: #f7ecd9; color: var(--warn); border-color: rgba(163,91,28,.3); }
+    .badge.failed { background: #fbe6e6; color: var(--danger); border-color: rgba(168,50,50,.3); }
+    .badge.muted { background: #ece9df; color: var(--muted); border-color: var(--line); }
+    .progress { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    .progress li {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 8px 10px;
+      border-left: 3px solid var(--accent);
+      background: #faf7ef;
+      border-radius: 0 8px 8px 0;
+    }
+    .progress li.bad { border-left-color: var(--danger); }
+    .progress .meta { color: var(--muted); }
+    .kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px 12px; font-size: 14px; }
+    .kv dt { font-family: var(--mono); font-size: 12px; color: var(--muted); padding-top: 2px; }
+    .kv dd { margin: 0; overflow-wrap: anywhere; }
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tag-pill { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #ece9df; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .empty { color: var(--muted); font-family: var(--mono); font-size: 13px; }
+    pre.json {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: #f1ede2;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+    .task-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    .task-list li {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      background: #fbf8f0;
+    }
+    .task-list li:hover, .task-list li.active { border-color: var(--accent); background: var(--accent-soft); }
+    .task-list .name { font-size: 14px; overflow-wrap: anywhere; }
+    .task-list .id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .error-box { color: var(--danger); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+    .stage-note { font-family: var(--mono); font-size: 12px; color: var(--warn); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="eyebrow">Personal Assistant · Stage 8.1</div>
+      <h1>灌库工作台</h1>
+    </div>
+    <nav>
+      <a href="/">聊天</a> · <a href="/monitor">监控</a> · <a href="/ingest">灌库</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="stack">
+      <section class="card">
+        <h2>上传文档 <span class="tag">POST /api/ingest/tasks</span></h2>
+        <div class="upload">
+          <input id="file-input" type="file" accept=".pdf,.docx,.md,.txt" />
+          <button id="upload-btn">上传并生成提案</button>
+        </div>
+        <p class="hint">支持 .pdf / .docx / .md / .txt，最大 50MB。上传后先看提案，再两次确认才会写入三存储。</p>
+        <div id="upload-error" class="error-box"></div>
+      </section>
+
+      <section class="card" id="task-card">
+        <h2>当前任务 <span class="tag" id="task-id-label">未选择</span></h2>
+        <div class="status-row">
+          <span class="badge muted" id="status-badge">idle</span>
+          <span class="hint" id="current-node">当前节点：—</span>
+        </div>
+        <p class="hint" id="filename-label"></p>
+        <div id="error-box" class="error-box"></div>
+
+        <div class="actions" id="confirm-actions" style="display:none">
+          <button id="confirm-ok">确认继续</button>
+          <button id="confirm-discard" class="danger">放弃</button>
+        </div>
+        <div class="stage-note" id="stage-note"></div>
+
+        <div id="proposal-section" style="display:none; margin-top:18px">
+          <h2>入库提案 <span class="tag">proposal</span></h2>
+          <dl class="kv" id="proposal-kv"></dl>
+        </div>
+
+        <div id="staging-section" style="display:none; margin-top:18px">
+          <h2>切分摘要 <span class="tag">apply</span></h2>
+          <dl class="kv" id="staging-kv"></dl>
+        </div>
+
+        <div id="verify-section" style="display:none; margin-top:18px">
+          <h2>验证结果 <span class="tag">verify</span></h2>
+          <pre class="json" id="verify-json"></pre>
+        </div>
+
+        <div style="margin-top:18px">
+          <h2>执行进度 <span class="tag">NodeResult</span></h2>
+          <ul class="progress" id="progress-list"><li class="meta">暂无进度</li></ul>
+        </div>
+      </section>
+    </div>
+
+    <aside class="card" style="align-self:start">
+      <h2>最近任务 <span class="tag">GET /api/ingest/tasks</span></h2>
+      <ul class="task-list" id="task-list">
+        <li class="empty">暂无任务</li>
+      </ul>
+    </aside>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentTaskId = null;
+    let eventSource = null;
+
+    function setBadge(status) {
+      const badge = $("status-badge");
+      badge.textContent = status || "unknown";
+      badge.className = "badge";
+      if (!status) return;
+      if (status.startsWith("waiting_confirm")) badge.classList.add("waiting");
+      else if (status === "failed") badge.classList.add("failed");
+      else if (["pending", "discarded"].includes(status)) badge.classList.add("muted");
+    }
+
+    function renderKv(target, rows) {
+      target.textContent = "";
+      for (const [label, value] of rows) {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        if (Array.isArray(value)) {
+          const wrap = document.createElement("div");
+          wrap.className = "tags";
+          for (const item of value) {
+            const pill = document.createElement("span");
+            pill.className = "tag-pill";
+            pill.textContent = String(item);
+            wrap.appendChild(pill);
+          }
+          dd.appendChild(wrap);
+        } else if (value && typeof value === "object") {
+          const pre = document.createElement("pre");
+          pre.className = "json";
+          pre.textContent = JSON.stringify(value, null, 2);
+          dd.appendChild(pre);
+        } else {
+          dd.textContent = value === undefined || value === null || value === "" ? "—" : String(value);
+        }
+        target.appendChild(dt);
+        target.appendChild(dd);
+      }
+    }
+
+    function renderTask(task) {
+      if (!task) return;
+      currentTaskId = task.task_id;
+      $("task-id-label").textContent = task.task_id;
+      $("filename-label").textContent = `文件：${task.filename || "—"}`;
+      setBadge(task.status);
+      $("current-node").textContent = `当前节点：${task.current_node || "—"}`;
+      $("error-box").textContent = task.error || "";
+
+      const payload = task.payload || {};
+      const proposal = payload.proposal;
+      const staging = payload.staging;
+      const verify = payload.verify_result;
+      const progress = payload.progress || [];
+
+      $("proposal-section").style.display = proposal ? "block" : "none";
+      if (proposal) {
+        renderKv($("proposal-kv"), [
+          ["标题", proposal.title],
+          ["分类", proposal.category],
+          ["标签", proposal.tags || []],
+          ["摘要", proposal.summary],
+          ["是否建议入库", proposal.should_ingest ? "是" : "否"],
+          ["置信度", Number(proposal.confidence).toFixed(2)],
+          ["理由", proposal.reason],
+          ["切分策略", proposal.chunk_strategy],
+          ["父块 / 重叠", `${proposal.parent_size} / ${proposal.parent_overlap}`],
+          ["子块 / 重叠", `${proposal.child_size} / ${proposal.child_overlap}`],
+        ]);
+      }
+
+      $("staging-section").style.display = staging ? "block" : "none";
+      if (staging) {
+        renderKv($("staging-kv"), [
+          ["父块数", staging.parent_count],
+          ["子块数", staging.child_count],
+          ["切分策略", staging.chunk_strategy],
+          ["父块预览", staging.first_parent_preview],
+          ["子块预览", staging.child_preview || []],
+        ]);
+      }
+
+      $("verify-section").style.display = verify ? "block" : "none";
+      if (verify) $("verify-json").textContent = JSON.stringify(verify, null, 2);
+
+      const list = $("progress-list");
+      list.textContent = "";
+      if (!progress.length) {
+        const li = document.createElement("li");
+        li.className = "meta";
+        li.textContent = "暂无进度";
+        list.appendChild(li);
+      } else {
+        for (const item of progress) {
+          const li = document.createElement("li");
+          if (!item.ok) li.className = "bad";
+          const time = item.latency_ms ? ` · ${item.latency_ms}ms` : "";
+          li.textContent = `[${item.node}] ${item.message}${time}`;
+          list.appendChild(li);
+        }
+      }
+
+      const waiting = ["waiting_confirm_1", "waiting_confirm_2"].includes(task.status);
+      $("confirm-actions").style.display = waiting ? "flex" : "none";
+      $("stage-note").textContent =
+        task.status === "waiting_confirm_1"
+          ? "第 1 次确认：确认后继续生成切分摘要；放弃则不写入任何数据。"
+          : task.status === "waiting_confirm_2"
+            ? "第 2 次确认：确认后写入 MinIO / Milvus / PG；放弃则不写入任何数据。"
+            : "";
+    }
+
+    async function loadTask(taskId) {
+      if (!taskId) return;
+      if (eventSource) { eventSource.close(); eventSource = null; }
+      currentTaskId = taskId;
+      try {
+        const resp = await fetch(`/api/ingest/tasks/${encodeURIComponent(taskId)}`);
+        if (!resp.ok) throw new Error(`查询任务失败：${resp.status}`);
+        renderTask(await resp.json());
+      } catch (err) {
+        $("error-box").textContent = String(err.message || err);
+      }
+      eventSource = new EventSource(`/api/ingest/tasks/${encodeURIComponent(taskId)}/events`);
+      eventSource.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.type === "task" && data.task_id === currentTaskId) {
+            const current = data;
+            // SSE 事件字段和 GET 任务响应保持一致，直接渲染
+            renderTask({
+              task_id: data.task_id,
+              filename: data.filename,
+              status: data.status,
+              current_node: data.current_node,
+              error: data.error,
+              payload: {
+                proposal: data.proposal,
+                staging: data.staging,
+                commit_result: data.commit_result,
+                verify_result: data.verify_result,
+                progress: data.progress,
+              },
+            });
+          }
+        } catch (_) {}
+      };
+      eventSource.onerror = () => { if (eventSource) { eventSource.close(); eventSource = null; } };
+      loadTaskList();
+    }
+
+    async function loadTaskList() {
+      try {
+        const resp = await fetch("/api/ingest/tasks");
+        if (!resp.ok) return;
+        const tasks = await resp.json();
+        const ul = $("task-list");
+        ul.textContent = "";
+        if (!tasks.length) {
+          const li = document.createElement("li");
+          li.className = "empty";
+          li.textContent = "暂无任务";
+          ul.appendChild(li);
+          return;
+        }
+        for (const task of tasks) {
+          const li = document.createElement("li");
+          if (task.task_id === currentTaskId) li.classList.add("active");
+          const name = document.createElement("div");
+          name.className = "name";
+          name.textContent = task.filename || "未命名";
+          const id = document.createElement("div");
+          id.className = "id";
+          id.textContent = `${task.status} · ${task.task_id.slice(0, 8)}`;
+          li.appendChild(name);
+          li.appendChild(id);
+          li.onclick = () => loadTask(task.task_id);
+          ul.appendChild(li);
+        }
+      } catch (_) {}
+    }
+
+    $("upload-btn").onclick = async () => {
+      const input = $("file-input");
+      $("upload-error").textContent = "";
+      if (!input.files.length) {
+        $("upload-error").textContent = "请先选择文件";
+        return;
+      }
+      const form = new FormData();
+      form.append("file", input.files[0]);
+      const btn = $("upload-btn");
+      btn.disabled = true;
+      try {
+        const resp = await fetch("/api/ingest/tasks", { method: "POST", body: form });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `上传失败：${resp.status}`);
+        await loadTask(data.task_id);
+      } catch (err) {
+        $("upload-error").textContent = String(err.message || err);
+      } finally {
+        btn.disabled = false;
+        loadTaskList();
+      }
+    };
+
+    $("confirm-ok").onclick = () => submitConfirm("ok");
+    $("confirm-discard").onclick = () => submitConfirm("discard");
+
+    async function submitConfirm(decision) {
+      if (!currentTaskId) return;
+      $("confirm-ok").disabled = true;
+      $("confirm-discard").disabled = true;
+      try {
+        const resp = await fetch(`/api/ingest/tasks/${encodeURIComponent(currentTaskId)}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `确认失败：${resp.status}`);
+      } catch (err) {
+        $("error-box").textContent = String(err.message || err);
+      } finally {
+        $("confirm-ok").disabled = false;
+        $("confirm-discard").disabled = false;
+        loadTask(currentTaskId);
+      }
+    }
+
+    loadTaskList();
+  </script>
+</body>
+</html>

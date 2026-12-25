@@ -10,6 +10,7 @@ import uuid
 import datetime
 import json          # SSE 事件格式用 json.dumps()
 import asyncio       # 流式生成器中的 await asyncio.sleep()
+from typing import Literal
 
 import os
 import db  # 数据库抽象层（PostgreSQL），替代原来的 sqlite3
@@ -50,6 +51,11 @@ from agent.metrics import get_metrics_summary
 #   bind_request_id 每个请求生成/沿用 8 位 request_id，之后日志自动带它
 #   clear_context   每个请求结束时清空上下文，防止 request_id 漏到下一个请求
 from logging_setup import setup_logging, bind_request_id, clear_context
+
+# 阶段 8.1：灌库智能体任务表 + 子图节点
+from agent import task_store
+from agent.task_store import ensure_agent_tasks_table
+from agent.subgraphs.ingest import nodes as ingest_nodes
 
 import threading
 
@@ -154,6 +160,10 @@ class GraphChatResponse(BaseModel):
     """Agent Graph 非流式响应——字段和 ChatResponse 保持一致，前端好复用。"""
     created_at: str
     reply: str
+
+class IngestConfirmRequest(BaseModel):
+    """8.1 灌库任务人工确认请求体；切片 1 只接受 ok / discard。"""
+    decision: Literal["ok", "discard"]
     
 
 
@@ -856,6 +866,139 @@ def _delete_document_sync(object_key: str) -> dict:
     }
 
 
+# ── 阶段 8.1：灌库任务 API（三个任务接口 + SSE 进度 + ingest 页面）────────────
+
+_ingest_threads_lock = threading.Lock()
+_ingest_active_tasks: set[str] = set()
+
+
+def _start_ingest_thread(task_id: str, resume_value=None) -> bool:
+    """在后台线程运行/恢复灌库子图；同一任务已有线程在跑时返回 False。"""
+    with _ingest_threads_lock:
+        if task_id in _ingest_active_tasks:
+            return False
+        _ingest_active_tasks.add(task_id)
+
+    def _worker() -> None:
+        try:
+            ingest_nodes.run_ingest_graph(task_id, resume_value=resume_value)
+        except Exception:
+            # run_ingest_graph 内部已把失败写回任务；这里只防止线程异常泄漏
+            pass
+        finally:
+            with _ingest_threads_lock:
+                _ingest_active_tasks.discard(task_id)
+
+    threading.Thread(target=_worker, name=f"ingest-{task_id[:8]}", daemon=True).start()
+    return True
+
+
+@app.post("/api/ingest/tasks")
+async def create_ingest_task(file: UploadFile = File(...)):
+    """创建灌库任务：校验文件 → 原文落 MinIO → 建 agent_tasks → 后台跑子图。"""
+    file_data = await file.read()
+    if not file_data:
+        raise HTTPException(status_code=400, detail="上传的文件是空的")
+    if len(file_data) > Config.MAX_FILE_SIZE:
+        limit_mb = Config.MAX_FILE_SIZE // 1024 // 1024
+        raise HTTPException(status_code=413, detail=f"文件太大，最大支持 {limit_mb} MB")
+
+    try:
+        task = await run_in_threadpool(ingest_nodes.prepare_upload, file_data, file.filename)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    _start_ingest_thread(task["task_id"])
+    return task
+
+
+@app.get("/api/ingest/tasks")
+def list_ingest_tasks():
+    return task_store.list_tasks()
+
+
+@app.get("/api/ingest/tasks/{task_id}")
+def get_ingest_task(task_id: str):
+    task = task_store.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return task
+
+
+@app.post("/api/ingest/tasks/{task_id}/confirm")
+def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
+    """提交某次 HITL 的人工决定（切片 1 只接受 ok / discard）。"""
+    task = task_store.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task["status"] not in (
+        task_store.STATUS_WAITING_CONFIRM_1,
+        task_store.STATUS_WAITING_CONFIRM_2,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"当前状态 {task['status']} 不在等待确认中",
+        )
+    if not _start_ingest_thread(task_id, resume_value={"decision": req.decision}):
+        raise HTTPException(status_code=409, detail="任务正在处理中，请稍候")
+    return {"ok": True, "task_id": task_id, "decision": req.decision}
+
+
+async def _ingest_events_stream(task_id: str):
+    """轮询任务行，把状态/进度/提案变化推给 ingest.html（SSE）。"""
+    last_progress_len = -1
+    last_status = None
+    while True:
+        task = await run_in_threadpool(task_store.get_task, task_id)
+        if task is None:
+            yield f"data: {json.dumps({'type': 'error', 'error': '任务不存在'}, ensure_ascii=False)}\n\n"
+            return
+
+        payload = task.get("payload") or {}
+        progress = payload.get("progress") or []
+        if task["status"] != last_status or len(progress) != last_progress_len:
+            last_status = task["status"]
+            last_progress_len = len(progress)
+            event = {
+                "type": "task",
+                "task_id": task_id,
+                "filename": task.get("filename"),
+                "status": task["status"],
+                "current_node": task.get("current_node"),
+                "progress": progress,
+                "proposal": payload.get("proposal"),
+                "staging": payload.get("staging"),
+                "commit_result": payload.get("commit_result"),
+                "verify_result": payload.get("verify_result"),
+                "error": task.get("error"),
+            }
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+        if task["status"] in (
+            task_store.STATUS_SUCCEEDED,
+            task_store.STATUS_FAILED,
+            task_store.STATUS_DISCARDED,
+        ):
+            return
+        await asyncio.sleep(0.5)
+
+
+@app.get("/api/ingest/tasks/{task_id}/events")
+async def ingest_task_events(task_id: str):
+    return StreamingResponse(
+        _ingest_events_stream(task_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+@app.get("/ingest", response_class=HTMLResponse)
+def ingest_page():
+    """GET /ingest：返回灌库任务页面（static/ingest.html）。"""
+    with open("static/ingest.html", "r", encoding="utf-8") as f:
+        return f.read()
+
+
 
 
 
@@ -871,7 +1014,9 @@ if __name__ == "__main__":
     # 阶段 8.0a：llm_usage 表单独建（建表失败直接抛出，启动时就暴露 PG 问题）
     # 此刻效果：PG 里出现 llm_usage 表 + created_at 索引
     ensure_llm_usage_table()
-    print("[启动] 数据库已初始化（messages + documents + llm_usage）")
+    # 阶段 8.1：agent_tasks 任务表（灌库任务状态/提案/进度）
+    ensure_agent_tasks_table()
+    print("[启动] 数据库已初始化（messages + documents + llm_usage + agent_tasks）")
     print("[启动] RAG 服务采用懒加载，首次 RAG 请求时初始化（连接 Milvus + 加载 BGE + 构建 BM25）")
     # 启动 Web 服务：监听 0.0.0.0:1000；单 worker（日志轮转的「单 worker 假设」）就在这行保证
     uvicorn.run(app, host="0.0.0.0", port=1000)
