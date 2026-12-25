@@ -326,6 +326,22 @@ class IngestGraphTest(unittest.TestCase):
             nodes._normalize_decision({"decision": "maybe"})
 
 
+class RagServiceLookupTest(unittest.TestCase):
+    def test_finds_app_or_main_module_with_instance(self):
+        import sys
+        import types
+        # 模拟 python app.py 启动时模块名是 __main__（import app 会是 None）
+        fake_main = types.SimpleNamespace(_rag_service="main-service")
+        fake_app = types.SimpleNamespace(_rag_service=None)
+        with patch.dict(sys.modules, {"__main__": fake_main, "app": fake_app}):
+            self.assertEqual(nodes._get_active_rag_service(), "main-service")
+
+        fake_main2 = types.SimpleNamespace(_rag_service=None)
+        fake_app2 = types.SimpleNamespace(_rag_service="app-service")
+        with patch.dict(sys.modules, {"__main__": fake_main2, "app": fake_app2}):
+            self.assertEqual(nodes._get_active_rag_service(), "app-service")
+
+
 class AppSurfaceTest(unittest.TestCase):
     def test_ingest_routes_registered(self):
         from app import app

@@ -113,12 +113,22 @@ def _parse_document_bytes(file_data: bytes, file_type: str) -> str:
 
 
 def _get_active_rag_service():
-    """拿 app.py 里已初始化的 RagService；没初始化就返回 None。"""
-    try:
-        import app as app_module
-        return getattr(app_module, "_rag_service", None)
-    except Exception:
-        return None
+    """拿当前进程里已初始化的 RagService；没初始化就返回 None。
+
+    注意：`python app.py` 启动时模块名是 `__main__`，而 `uvicorn app:app`
+    或测试导入时模块名是 `app`，两个都要查；只 import app 会拿到另一份
+    `_rag_service = None` 的模块对象，导致 BM25 增量永远跳过。
+    """
+    import sys
+
+    for module_name in ("app", "__main__"):
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        rag_service = getattr(module, "_rag_service", None)
+        if rag_service is not None:
+            return rag_service
+    return None
 
 
 def _get_vector_store():
