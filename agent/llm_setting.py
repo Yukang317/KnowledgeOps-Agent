@@ -36,6 +36,9 @@ from tenacity import (
 )
 from rag.config import Config
 
+# Langfuse Cloud 最小接入：配置了 LANGFUSE_* key 才返回 CallbackHandler，否则 None
+from agent.langfuse_setup import get_langfuse_handler
+
 # 阶段 8.0a：成本熔断 + 记账（都在 agent/llm_usage.py 里，这里导入后在 invoke_llm 里调用）
 from agent.llm_usage import (
     # 一次调用的用量快照 dataclass：此刻值例 UsageRecord(model="deepseek-chat", prompt_tokens=1000, ...)
@@ -186,7 +189,20 @@ def invoke_llm(
         # 把返回值先接住，不再直接 return——后面要拿它记账
         # 此刻值例：response = AIMessage(content="你好", usage_metadata={"input_tokens": 1000, "output_tokens": 500, ...})
         # _invoke_with_retry 内部就是 model.invoke(messages, **kwargs)，外加 @retry 自动重试
-        response = _invoke_with_retry(llm, messages, **kwargs)
+        langfuse_handler = get_langfuse_handler()  # 未配置 LANGFUSE_* 时是 None，不改变原有调用
+        call_kwargs = dict(kwargs)
+        if langfuse_handler is not None:
+            call_kwargs.setdefault(
+                "config",
+                {
+                    "callbacks": [langfuse_handler],
+                    "metadata": {
+                        "session_id": session_id or "",
+                        "node_name": node_name or "",
+                    },
+                },
+            )
+        response = _invoke_with_retry(llm, messages, **call_kwargs)
     except Exception as exc:
         # 不可重试的异常：记录后原样抛出，由上层节点决定如何降级
         # 此刻值例：exc=ValueError("invalid api key") → _is_retryable 返回 False → 记 ERROR 后 raise

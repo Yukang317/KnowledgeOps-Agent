@@ -33,4 +33,5 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.11",
     "tenacity>=9.1.4",
     "structlog>=26.1.0",
+    "langfuse>=5.3.0",
 ]

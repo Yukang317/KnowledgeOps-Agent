@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rag.config import Config
 from rag.parser.coordinator import DocumentParserCoordinator
-from rag.chunker.semantic_splitter import split_by_type
+from rag.chunker.semantic_splitter import split_by_type, split_text
 from rag.chunker.parent_child_builder import build_parent_child
 from rag.embedding import EmbeddingService
 from rag.storage.vector_store import MilvusVectorStore
@@ -141,7 +141,12 @@ class DocumentIndexer:
         self.vector_store = MilvusVectorStore()
         self.minio = MinioClient()
 
-    def index_document(self, file_data: bytes, filename: str) -> Dict[str, Any]:
+    def index_document(
+        self,
+        file_data: bytes,
+        filename: str,
+        chunk_params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """完整文档摄入管线：解析 → 分块 → 向量化 → 双存储。
 
         这是 DocumentIndexer 的核心方法，也是对外的主要入口。
@@ -166,6 +171,8 @@ class DocumentIndexer:
         Args:
             file_data: 文件的原始字节内容
             filename: 原始文件名（如 "学习笔记.md"）
+            chunk_params: 可选切分参数（8.1 灌库提案传入）；不传则用 Config 默认值
+                {chunk_strategy, parent_size, parent_overlap, child_size, child_overlap}
 
         Returns:
             正常写入/更新时返回：
@@ -229,11 +236,33 @@ class DocumentIndexer:
             raise ValueError("解析后内容为空")
 
         # ========================= 第二阶段：分块 + 向量化 =========================
-        # 4. 语义分块。根据类型使用不同的分块策略（md/txt）
-        chunks = split_by_type(text, file_type)
+        # 8.1 灌库提案可以传自定义切分参数；不传时保持旧行为（原调用签名）
+        params = chunk_params or {}
+        if params:
+            child_size = int(params.get("child_size", Config.CHILD_CHUNK_SIZE))
+            child_overlap = int(params.get("child_overlap", Config.CHILD_CHUNK_OVERLAP))
+            parent_size = int(params.get("parent_size", Config.PARENT_CHUNK_SIZE))
+            parent_overlap = int(params.get("parent_overlap", Config.PARENT_CHUNK_OVERLAP))
+            strategy = params.get("chunk_strategy", "markdown")
 
-        # 5. 父子块构建。Tuple[List[ParentChunk], List[ChildChunk]]
-        parents, children = build_parent_child(chunks, filename)
+            # 4. 语义分块。根据提案策略或文件类型选择分块方法
+            if strategy == "text":
+                chunks = split_text(text, chunk_size=child_size, chunk_overlap=child_overlap)
+            else:
+                chunks = split_by_type(text, file_type, chunk_size=child_size, chunk_overlap=child_overlap)
+
+            # 5. 父子块构建。Tuple[List[ParentChunk], List[ChildChunk]]
+            parents, children = build_parent_child(
+                chunks,
+                filename,
+                parent_size=parent_size,
+                parent_overlap=parent_overlap,
+                child_size=child_size,
+                child_overlap=child_overlap,
+            )
+        else:
+            chunks = split_by_type(text, file_type)
+            parents, children = build_parent_child(chunks, filename)
 
         # 6. 向量化（父子分别 embed）
         parent_texts = [p.content for p in parents]
