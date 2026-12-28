@@ -143,6 +143,8 @@
   </style>
 </head>
 <body>
+  <!-- 灌库工作台（阶段 8.1 切片 1）：上传文档 → HITL#1 看提案 → HITL#2 看切分摘要 → 看验证结果。
+       页面只做展示和提交 confirm；真实状态都在 agent_tasks 表，靠 GET + SSE（/events）同步。 -->
   <header>
     <div>
       <div class="eyebrow">Personal Assistant · Stage 8.1</div>
@@ -211,10 +213,12 @@
   </main>
 
   <script>
+    // 前端只维护两个状态：当前选中的任务 id、当前 SSE 连接；业务状态全部从接口/SSE 读
     const $ = (id) => document.getElementById(id);
     let currentTaskId = null;
     let eventSource = null;
 
+    // 把任务状态映射成徽章颜色；waiting_confirm_1/2 表示正在等人工确认
     function setBadge(status) {
       const badge = $("status-badge");
       badge.textContent = status || "unknown";
@@ -225,6 +229,7 @@
       else if (["pending", "discarded"].includes(status)) badge.classList.add("muted");
     }
 
+    // 通用键值渲染：数组用标签展示，对象用 JSON pre 展示，其余按文本展示
     function renderKv(target, rows) {
       target.textContent = "";
       for (const [label, value] of rows) {
@@ -254,6 +259,7 @@
       }
     }
 
+    // 用一份任务快照重画整个任务区；首次 GET 和后续 SSE 推送都复用它
     function renderTask(task) {
       if (!task) return;
       currentTaskId = task.task_id;
@@ -326,6 +332,7 @@
             : "";
     }
 
+    // 先 GET 一次拿首屏，再开 SSE 持续接收状态/进度变化；切换任务前先关旧连接
     async function loadTask(taskId) {
       if (!taskId) return;
       if (eventSource) { eventSource.close(); eventSource = null; }
@@ -365,6 +372,7 @@
       loadTaskList();
     }
 
+    // 刷新右侧“最近任务”列表，点击某项会切换当前任务
     async function loadTaskList() {
       try {
         const resp = await fetch("/api/ingest/tasks");
@@ -396,6 +404,7 @@
       } catch (_) {}
     }
 
+    // 上传文件创建任务；成功后选中该任务并开始接收 SSE
     $("upload-btn").onclick = async () => {
       const input = $("file-input");
       $("upload-error").textContent = "";
@@ -423,6 +432,7 @@
     $("confirm-ok").onclick = () => submitConfirm("ok");
     $("confirm-discard").onclick = () => submitConfirm("discard");
 
+    // 提交 ok/discard；接口只负责起后台恢复线程，后续结果仍通过 SSE 回来
     async function submitConfirm(decision) {
       if (!currentTaskId) return;
       $("confirm-ok").disabled = true;

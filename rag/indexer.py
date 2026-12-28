@@ -96,11 +96,11 @@ def _build_object_key(filename: str) -> str:
     # 同时兼容 Windows 风格的 "\" 分隔符
     safe_name = os.path.basename(filename.replace("\\", "/")) or "file"
     now = datetime.now()
-    year = now.year
-    month = now.month
+    year = now.year     # 此刻例如 2026
+    month = now.month   # 此刻例如 12
     # 我们关心的是文件“什么时候索引的”，而不是“文件什么时候创建的”
     # 0：用零填充（zero-padding）。2：总宽度为 2 位。d：十进制整数（decimal）
-    index_path = f"documents/{year}/{month:02d}/{safe_name}"
+    index_path = f"documents/{year}/{month:02d}/{safe_name}"    # 同名跨月会变成不同 object_key
     return index_path
 
 
@@ -171,7 +171,7 @@ class DocumentIndexer:
         Args:
             file_data: 文件的原始字节内容
             filename: 原始文件名（如 "学习笔记.md"）
-            chunk_params: 可选切分参数（8.1 灌库提案传入）；不传则用 Config 默认值
+            chunk_params: 可选切分参数（8.1 灌库提案 切片1 传入）；不传则用 Config 默认值
                 {chunk_strategy, parent_size, parent_overlap, child_size, child_overlap}
 
         Returns:
@@ -218,10 +218,10 @@ class DocumentIndexer:
 
         # 1.3 计算文件 MD5 和构建 object_key（minio对象路径）
         file_md5 = _compute_md5(file_data)
-        object_key = _build_object_key(filename)
+        object_key = _build_object_key(filename)    # 此刻按日期生成路径，例如 documents/2026/12/笔记.md
 
         # 2. MD5 去重检查
-        if self.vector_store.check_document_exists(object_key):
+        if self.vector_store.check_document_exists(object_key):     # 只认同一个 object_key
             # 取出所有已索引文档的 {doc_path_name: doc_md5} 字典；例 {"documents/2026/12/笔记.md": "v1的md5"}
             existing_md5s = self.vector_store.get_indexed_doc_md5s()
             if existing_md5s.get(object_key) == file_md5:           # 根据md5判断内容是否还是同一版
@@ -239,6 +239,7 @@ class DocumentIndexer:
         # 8.1 灌库提案可以传自定义切分参数；不传时保持旧行为（原调用签名）
         params = chunk_params or {}
         if params:
+            # 从参数里取切分配置；缺的键回退到 rag/config.py 的全局默认值
             child_size = int(params.get("child_size", Config.CHILD_CHUNK_SIZE))
             child_overlap = int(params.get("child_overlap", Config.CHILD_CHUNK_OVERLAP))
             parent_size = int(params.get("parent_size", Config.PARENT_CHUNK_SIZE))
@@ -247,8 +248,10 @@ class DocumentIndexer:
 
             # 4. 语义分块。根据提案策略或文件类型选择分块方法
             if strategy == "text":
+                # 纯文本递归切：只按字符数和重叠切，不管标题
                 chunks = split_text(text, chunk_size=child_size, chunk_overlap=child_overlap)
             else:
+                # markdown 策略：按文件类型分派（md/pdf/docx 按标题切，txt 走纯文本）
                 chunks = split_by_type(text, file_type, chunk_size=child_size, chunk_overlap=child_overlap)
 
             # 5. 父子块构建。Tuple[List[ParentChunk], List[ChildChunk]]
@@ -261,6 +264,7 @@ class DocumentIndexer:
                 child_overlap=child_overlap,
             )
         else:
+            # 旧调用方（app.py 旧上传路径）：不传 chunk_params，保持原来的默认参数行为
             chunks = split_by_type(text, file_type)
             parents, children = build_parent_child(chunks, filename)
 

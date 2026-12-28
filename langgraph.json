@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "ingest": "./agent/subgraphs/ingest/langgraph_entry.py:graph"
+  },
+  "env": "./.env"
+}

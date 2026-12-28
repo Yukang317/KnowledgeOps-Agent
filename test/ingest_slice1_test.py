@@ -111,6 +111,7 @@ def fake_initial_state(task: dict) -> dict:
 
 
 class ProposalTest(unittest.TestCase):
+    """Proposal 校验与注入防线测试：解析代码围栏、范围/overlap 拒绝、分隔符隔离。"""
     def test_parse_valid_with_code_fence(self):
         raw = "```json\n" + json.dumps(VALID_PROPOSAL, ensure_ascii=False) + "\n```"
         proposal = parse_proposal_json(raw)
@@ -149,6 +150,7 @@ class ProposalTest(unittest.TestCase):
 
 
 class TaskStoreTest(unittest.TestCase):
+    """task_store 纯逻辑测试：UUID5、JSONB payload 解码/浅合并。"""
     def test_new_task_id_is_uuid5(self):
         tid = task_store.new_task_id("demo.md")
         self.assertEqual(uuid.UUID(tid).version, 5)
@@ -202,6 +204,7 @@ class TaskStoreTest(unittest.TestCase):
 
 
 class LangfuseTest(unittest.TestCase):
+    """Langfuse 最小接入：无 key 返回 None；有 key 用 CallbackHandler。"""
     def tearDown(self):
         from agent.langfuse_setup import reset_langfuse_handler
         reset_langfuse_handler()
@@ -227,6 +230,7 @@ class LangfuseTest(unittest.TestCase):
 
 
 class IngestGraphTest(unittest.TestCase):
+    """灌库图主流程测试：用 MemorySaver + 假任务表 + patch 外部依赖，验证两次 HITL 与 progress 顺序。"""
     def _patches(self, slot: FakeSlot, proposal_dict=None):
         proposal_dict = proposal_dict or dict(VALID_PROPOSAL)
         patches = [
@@ -327,6 +331,7 @@ class IngestGraphTest(unittest.TestCase):
 
 
 class RagServiceLookupTest(unittest.TestCase):
+    """回归测试：python app.py 以 __main__ 运行时也要能找到已初始化的 RagService。"""
     def test_finds_app_or_main_module_with_instance(self):
         import sys
         import types
@@ -343,6 +348,7 @@ class RagServiceLookupTest(unittest.TestCase):
 
 
 class AppSurfaceTest(unittest.TestCase):
+    """接口层冒烟：切片 1 的 5 个灌库路由和静态页面都存在。"""
     def test_ingest_routes_registered(self):
         from app import app
         paths = {getattr(route, "path", "") for route in app.routes}

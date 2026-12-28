@@ -163,6 +163,7 @@ class GraphChatResponse(BaseModel):
 
 class IngestConfirmRequest(BaseModel):
     """8.1 灌库任务人工确认请求体；切片 1 只接受 ok / discard。"""
+    # 语法：Literal 限定枚举；此刻 confirm 请求体的 decision 只能是 "ok" 或 "discard"，其他值 422
     decision: Literal["ok", "discard"]
     
 
@@ -868,57 +869,72 @@ def _delete_document_sync(object_key: str) -> dict:
 
 # ── 阶段 8.1：灌库任务 API（三个任务接口 + SSE 进度 + ingest 页面）────────────
 
-_ingest_threads_lock = threading.Lock()
-_ingest_active_tasks: set[str] = set()
+_ingest_threads_lock = threading.Lock()     # 保护下面 set 的锁，避免两个请求线程同时改它
+_ingest_active_tasks: set[str] = set()      # 只记录当前进程正在跑的任务 ID
 
 
 def _start_ingest_thread(task_id: str, resume_value=None) -> bool:
     """在后台线程运行/恢复灌库子图；同一任务已有线程在跑时返回 False。"""
-    with _ingest_threads_lock:
-        if task_id in _ingest_active_tasks:
+    with _ingest_threads_lock:          # 进入时加锁，离开代码块自动解锁
+        if task_id in _ingest_active_tasks:     # 同一个 task_id 已有线程在跑就拒绝（同一个任务第二次请求）
             return False
-        _ingest_active_tasks.add(task_id)
+        _ingest_active_tasks.add(task_id)       # 把当前 task_id 记成“运行中”
 
+    # 闭包：外层函数的局部变量 task_id、resume_value 会被内层 _worker 记住
+    # threading.Thread(target=_worker) 要的正是一个“没有参数、启动时调用”的函数
+    # 每个 _start_ingest_thread 调用都会创建自己的 _worker 和它捕获的那次 task_id，不会互相混。
     def _worker() -> None:
         try:
+            # 真正执行图
             ingest_nodes.run_ingest_graph(task_id, resume_value=resume_value)
         except Exception:
             # run_ingest_graph 内部已把失败写回任务；这里只防止线程异常泄漏
             pass
+        # 不管成功失败都执行：从运行中集合移除，否则任务完成后会永远被当成“运行中”，以后再也无法确认；也    允许以后再操作这个任务
         finally:
             with _ingest_threads_lock:
                 _ingest_active_tasks.discard(task_id)
 
-    threading.Thread(target=_worker, name=f"ingest-{task_id[:8]}", daemon=True).start()
+    threading.Thread(
+        target=_worker,             # 注意：传的是函数对象本身，没有加括号；线程启动后才调用它
+        name=f"ingest-{task_id[:8]}",
+        daemon=True                 # 守护线程：主进程退出时这个线程跟着结束
+    ).start()  # 不同 task_id 可以同时跑
     return True
 
 
 @app.post("/api/ingest/tasks")
 async def create_ingest_task(file: UploadFile = File(...)):
     """创建灌库任务：校验文件 → 原文落 MinIO → 建 agent_tasks → 后台跑子图。"""
-    file_data = await file.read()
+    file_data = await file.read()          # 异步读上传文件的全部字节
     if not file_data:
         raise HTTPException(status_code=400, detail="上传的文件是空的")
     if len(file_data) > Config.MAX_FILE_SIZE:
+        # 在这里先挡一次大文件，返回 413；prepare_upload 里还会再校验一次
         limit_mb = Config.MAX_FILE_SIZE // 1024 // 1024
         raise HTTPException(status_code=413, detail=f"文件太大，最大支持 {limit_mb} MB")
 
     try:
+        # prepare_upload 是同步的（MinIO + PG），放线程池避免阻塞事件循环
         task = await run_in_threadpool(ingest_nodes.prepare_upload, file_data, file.filename)
     except ValueError as e:
+        # prepare_upload 校验失败（空/超限/不支持后缀）→ 400
         raise HTTPException(status_code=400, detail=str(e))
 
+    # 起后台 daemon 线程跑图；此时任务行已经建好（status=pending）
     _start_ingest_thread(task["task_id"])
     return task
 
 
 @app.get("/api/ingest/tasks")
 def list_ingest_tasks():
+    """GET /api/ingest/tasks：返回最近任务列表（给页面任务列表用）。"""
     return task_store.list_tasks()
 
 
 @app.get("/api/ingest/tasks/{task_id}")
 def get_ingest_task(task_id: str):
+    """GET /api/ingest/tasks/{task_id}：按任务 id 查单个任务；不存在 404。"""
     task = task_store.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -931,6 +947,7 @@ def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
     task = task_store.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    # 只有当前正在等确认的任务才能 confirm，防止乱序提交（其他状态 409）
     if task["status"] not in (
         task_store.STATUS_WAITING_CONFIRM_1,
         task_store.STATUS_WAITING_CONFIRM_2,
@@ -939,6 +956,7 @@ def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
             status_code=409,
             detail=f"当前状态 {task['status']} 不在等待确认中",
         )
+    # 恢复图：传 resume_value={"decision": ...}；同一 task 已有线程在跑则返回 False → 409
     if not _start_ingest_thread(task_id, resume_value={"decision": req.decision}):
         raise HTTPException(status_code=409, detail="任务正在处理中，请稍候")
     return {"ok": True, "task_id": task_id, "decision": req.decision}
@@ -946,9 +964,10 @@ def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
 
 async def _ingest_events_stream(task_id: str):
     """轮询任务行，把状态/进度/提案变化推给 ingest.html（SSE）。"""
-    last_progress_len = -1
+    last_progress_len = -1     # 初始 -1，保证第一次轮询一定推送
     last_status = None
     while True:
+        # 同步查 PG 放到线程池，避免阻塞 asyncio 事件循环
         task = await run_in_threadpool(task_store.get_task, task_id)
         if task is None:
             yield f"data: {json.dumps({'type': 'error', 'error': '任务不存在'}, ensure_ascii=False)}\n\n"
@@ -956,6 +975,7 @@ async def _ingest_events_stream(task_id: str):
 
         payload = task.get("payload") or {}
         progress = payload.get("progress") or []
+        # != 或长度变化就推一条；此刻 last_progress_len 初始 -1，所以第一次一定推
         if task["status"] != last_status or len(progress) != last_progress_len:
             last_status = task["status"]
             last_progress_len = len(progress)
@@ -963,28 +983,30 @@ async def _ingest_events_stream(task_id: str):
                 "type": "task",
                 "task_id": task_id,
                 "filename": task.get("filename"),
-                "status": task["status"],
-                "current_node": task.get("current_node"),
-                "progress": progress,
-                "proposal": payload.get("proposal"),
-                "staging": payload.get("staging"),
+                "status": task["status"],              # 当前任务状态，如 waiting_confirm_1
+                "current_node": task.get("current_node"),  # 当前节点名
+                "progress": progress,                  # 时间线列表（payload.progress）
+                "proposal": payload.get("proposal"),   # HITL#1 展示用
+                "staging": payload.get("staging"),     # HITL#2 展示用
                 "commit_result": payload.get("commit_result"),
                 "verify_result": payload.get("verify_result"),
                 "error": task.get("error"),
             }
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
+        # 终态：任务已结束，关闭 SSE 流（不再轮询）
         if task["status"] in (
             task_store.STATUS_SUCCEEDED,
             task_store.STATUS_FAILED,
             task_store.STATUS_DISCARDED,
         ):
             return
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)   # 每 0.5 秒轮询一次 PG
 
 
 @app.get("/api/ingest/tasks/{task_id}/events")
 async def ingest_task_events(task_id: str):
+    """GET /api/ingest/tasks/{task_id}/events：返回该任务的 SSE 流。"""
     return StreamingResponse(
         _ingest_events_stream(task_id),
         media_type="text/event-stream",

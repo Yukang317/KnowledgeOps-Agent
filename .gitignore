@@ -25,3 +25,6 @@ logs/
 backups/
 docs/CLAUDE备份.md
 *.bak
+
+# LangGraph 本地 dev server 状态
+.langgraph_api/
