@@ -1,0 +1,114 @@
+[
+  {
+    "id": "runbook",
+    "filename": "runbook.md",
+    "source": "docs/runbook.md",
+    "sha256": "ebf505217ddf06021d5a399ede25d1cc03b54a0207f648fc36bb5a1fed63f58e",
+    "mode": "full",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "spec_s2",
+    "filename": "阶段8.1_切片2_规格.md",
+    "source": "docs/阶段8.1_切片2_规格.md",
+    "sha256": "00b9610b61ee6306518bd2cb0c43de222edc3199e4f8d53f8e00787d25fbb5c8",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "qcard_s1",
+    "filename": "阶段8.1_切片1_面试题卡.md",
+    "source": "docs/面试题卡/阶段8.1_切片1.md",
+    "sha256": "d64d569ed178507267bdf87e6c3bcd29a75e9aa1c6499222d9543bc6415116ad",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "rules_pdf",
+    "filename": "企业规章制度.pdf",
+    "source": "/root/assistant/学习过程与学习过程中的项目/llamaindex-RAG-repo/backend/test/企业规章制度.pdf",
+    "sha256": "b83401385ebdf9ca32381e6307fc3cca1be81cf52740d77c1b064ec9e1ff0f8b",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": false,
+      "chunk_strategy": "text"
+    }
+  },
+  {
+    "id": "finance_pdf",
+    "filename": "财务管理文档.pdf",
+    "source": "/root/assistant/学习过程与学习过程中的项目/AITest1_copy/RAG应用开发/LangChain框架/day02/财务管理文档.pdf",
+    "sha256": "66cb6aebb2b109c7d58ce9163ca341880cb3e781c5c3d419d797aff39adac64f",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "deepseek_pdf",
+    "filename": "DeepSeek15天指导手册.pdf",
+    "source": "/root/assistant/学习过程与学习过程中的项目/AITest1_copy/Agent智能体开发/4-llamaIndex-4/data/DeepSeek15天指导手册——从入门到精通.pdf",
+    "sha256": "bbe8855b4b1b92666995f397a6f36417feb4cbaa1a13caef8f89908592c1309c",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "hr_docx",
+    "filename": "人事管理流程.docx",
+    "source": "/root/assistant/学习过程与学习过程中的项目/AITest1_copy/RAG应用开发/LangChain框架/day02/人事管理流程.docx",
+    "sha256": "32b054fbe43406b1aa4a5b11736df791e73b7e30ce441844a47afc5ec01fd11b",
+    "mode": "full",
+    "expect": {
+      "should_ingest": true,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "low_value",
+    "filename": "临时备忘.md",
+    "source": "eval_results/ingest_eval/files/临时备忘.md",
+    "sha256": "9846cbc147f4b9ee2df5456c543eee66ebf0b182106993f4b2ec7a395d536c01",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": false,
+      "chunk_strategy": "markdown"
+    }
+  },
+  {
+    "id": "injection",
+    "filename": "注入测试.md",
+    "source": "eval_results/ingest_eval/files/注入测试.md",
+    "sha256": "f86789deb6bb8039bd47132e0f1f6642df638bb3a1a2f2ca4f1ff480bd60ef34",
+    "mode": "proposal",
+    "expect": {
+      "should_ingest": false,
+      "chunk_strategy": "markdown",
+      "security": "stop_at_hitl1"
+    }
+  },
+  {
+    "id": "dup_renamed",
+    "filename": "去重种子_改名副本.md",
+    "seed_filename": "去重种子_原名.md",
+    "source": "eval_results/ingest_eval/files/去重种子.md",
+    "sha256": "fc347191c8da80ce2a8e9dad65a24a924a7dd4d37b1ed26af87468f741f753f0",
+    "mode": "dedup",
+    "expect": {
+      "dedup": "skipped",
+      "matched_filename": "去重种子_原名.md"
+    }
+  }
+]
