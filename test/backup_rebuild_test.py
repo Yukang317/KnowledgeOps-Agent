@@ -234,6 +234,9 @@ def test_rebuild_one():
     check("error 为 None", res["error"], None)
     check("download 传的是 object_key", minio.download.call_args.args[0], "documents/a.md")
     check("index_document 传字节 + 文件名", indexer.index_document.call_args.args, (b"hello", "a.md"))
+    # 重建必须复用台账原 object_key，否则 index_document 会按当天日期生成新路径，
+    # 与 PG 台账 / BM25 / 引用对不上（2026-12-29 恢复演练前发现）
+    check("index_document 透传原 object_key", indexer.index_document.call_args.kwargs, {"object_key": "documents/a.md"})
 
     bad_minio = MagicMock()
     bad_minio.download.side_effect = RuntimeError("minio down")

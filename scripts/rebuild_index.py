@@ -205,8 +205,12 @@ def rebuild_one(
     try:
         # 返回文件原始字节，例：file_data = b"%PDF-1.4..." 或 Markdown 的 UTF-8 字节
         file_data = minio.download(object_key)
+        # 语法：关键字参数 object_key 原样透传台账里的路径
+        # 此刻值：object_key="documents/2026/07/docs/阶段7技术方案.md"（取自 PG 台账）
+        # 为什么：不传的话 index_document 会按当天日期重算成 documents/2026/12/...，
+        #         重建出来的向量路径与 PG 台账/引用对不上
         # 走完整索引管线：解析-分块-向量化-写Milvus，值例：{"parent_count": 8, "child_count": 35, ...}
-        result = indexer.index_document(file_data, filename)
+        result = indexer.index_document(file_data, filename, object_key=object_key)
 
         # 这个函数的返回值会被 rebuild_all 汇总；ok=True 表示这篇成功
         return {
