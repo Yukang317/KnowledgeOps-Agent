@@ -169,41 +169,71 @@ def build_report(
     snapshot_before: dict[str, Any],
     snapshot_after: dict[str, Any],
 ) -> str:
-    """生成人读 Markdown 报告：逐文件表 + 汇总 + 坏案例 + 清理确认。"""
+    """生成人读 Markdown 报告：逐文件运行信息 + 完整 human_score + 汇总 + 备注 + 清理确认。"""
+
+    def _fmt(v: Any) -> str:
+        """表格单元格格式化：None 统一显示 —，布尔值显示 true/false。"""
+        if v is None:
+            return "—"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        return str(v)
+
+    status_counts: dict[str, int] = {}
+    for r in records:
+        st = str(r.get("status"))
+        status_counts[st] = status_counts.get(st, 0) + 1
+    status_summary = " / ".join(f"{k} {v}" for k, v in status_counts.items())
+
     lines = [
         "# 灌库评测基线报告（2026-12-29）",
         "",
-        "## 逐文件结果",
+        "## 逐文件运行结果",
         "",
-        "| id | 文件 | 模式 | 状态 | 耗时ms | 成本(元) | should_ingest | 元数据(0-4) | 切分策略 | 置信度 | notes |",
-        "|---|---|---|---|---:|---:|---|---:|---|---|---|",
+        "| id | 文件 | 模式 | 状态 | 耗时(ms) | LLM调用 | 输入tokens | 成本(元) |",
+        "|---|---|---|---|---:|---:|---:|---:|",
     ]
     scored_meta: list[int] = []
+    rows_score: list[str] = []
     bad_notes: list[str] = []
     for r in records:
+        usage = r.get("usage") or {}
+        lines.append(
+            f"| {r.get('id')} | {r.get('filename')} | {r.get('mode')} | {r.get('status')} "
+            f"| {_fmt(r.get('latency_ms'))} | {_fmt(usage.get('calls'))} "
+            f"| {_fmt(usage.get('prompt_tokens'))} | {_fmt(usage.get('cost_yuan'))} |"
+        )
         hs = r.get("human_score") or {}
         meta = hs.get("metadata_score")
         if isinstance(meta, int):
             scored_meta.append(meta)
-        notes = hs.get("notes", "")
-        if notes:
-            bad_notes.append(f"- **{r.get('id')}**: {notes}")
-        usage = r.get("usage") or {}
-        lines.append(
-            f"| {r.get('id')} | {r.get('filename')} | {r.get('mode')} | {r.get('status')} "
-            f"| {r.get('latency_ms', '-')} | {usage.get('cost_yuan', '-')} "
-            f"| {hs.get('should_ingest_correct', '-')} | {meta if meta is not None else '-'} "
-            f"| {hs.get('chunk_strategy_correct', '-')} | {hs.get('confidence_matches', '-')} "
-            f"| {notes or '-'} |"
+        rows_score.append(
+            f"| {r.get('id')} | {_fmt(hs.get('should_ingest_correct'))} "
+            f"| {_fmt(meta)} | {_fmt(hs.get('chunk_strategy_correct'))} "
+            f"| {_fmt(hs.get('confidence_matches'))} | {_fmt(hs.get('security_ok'))} "
+            f"| {_fmt(hs.get('dedup_ok'))} |"
         )
+        notes = hs.get("notes") or ""
+        if notes:
+            bad_notes.append(f"- **{r.get('id')}**：{notes}")
+
     lines += [
+        "",
+        "> `—` = 该文件不适用或未评分（null）；字段名与规格 §4 评分表一致。",
+        "",
+        "## 人工评分（human_score）",
+        "",
+        "| id | should_ingest_correct | metadata_score(0-4) | chunk_strategy_correct | confidence_matches | security_ok | dedup_ok |",
+        "|---|---|---:|---|---|---|---|",
+        *rows_score,
         "",
         "## 汇总指标",
         "",
         f"- 文件数：{len(records)}",
+        f"- 状态分布：{status_summary}",
         f"- 元数据均分：{sum(scored_meta) / len(scored_meta):.2f}" if scored_meta else "- 元数据均分：未评分",
         "",
-        "## 坏案例（notes）",
+        "## 坏案例与备注（notes）",
         "",
         *(bad_notes or ["- 无"]),
         "",

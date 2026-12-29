@@ -143,17 +143,35 @@ class ReportTest(unittest.TestCase):
     def test_report_contains_rows_and_cleanup(self):
         records = [{
             "id": "runbook", "filename": "runbook.md", "mode": "full", "status": "succeeded",
-            "latency_ms": 1234, "usage": {"calls": 1, "cost_yuan": 0.01},
+            "latency_ms": 1234, "usage": {"calls": 1, "prompt_tokens": 100, "cost_yuan": 0.01},
             "human_score": {"should_ingest_correct": True, "metadata_score": 3,
                              "chunk_strategy_correct": True, "confidence_matches": True,
+                             "security_ok": None, "dedup_ok": None,
                              "notes": "很好"},
+        }, {
+            "id": "dup_renamed", "filename": "x.md", "mode": "dedup", "status": "skipped",
+            "latency_ms": 500, "usage": {"calls": 0, "prompt_tokens": 0, "cost_yuan": 0.0},
+            "human_score": {"should_ingest_correct": None, "metadata_score": None,
+                             "chunk_strategy_correct": None, "confidence_matches": None,
+                             "security_ok": None, "dedup_ok": True, "notes": "去重正常"},
         }]
         before = {"pg_documents": 67}
         after = {"pg_documents": 67}
         md = eval_ingest.build_report(records, before, after)
+        # 逐文件运行信息 + 完整 human_score 字段名（与规格 §4 对齐）
         self.assertIn("runbook", md)
-        self.assertIn("清理确认", md)
+        self.assertIn("人工评分", md)
+        for field in ("should_ingest_correct", "metadata_score", "chunk_strategy_correct",
+                      "confidence_matches", "security_ok", "dedup_ok"):
+            self.assertIn(field, md)
+        # 空值用 — 显示，而不是把 None 直接印出来
+        self.assertIn("—", md)
+        self.assertNotIn("None", md)
+        # 备注和清理确认
         self.assertIn("很好", md)
+        self.assertIn("去重正常", md)
+        self.assertIn("清理确认", md)
+        self.assertIn("succeeded 1", md)
 
 
 class RunCaseMockTest(unittest.TestCase):
