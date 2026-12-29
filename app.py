@@ -10,7 +10,7 @@ import uuid
 import datetime
 import json          # SSE 事件格式用 json.dumps()
 import asyncio       # 流式生成器中的 await asyncio.sleep()
-from typing import Literal
+from typing import Any, Literal
 
 import os
 import db  # 数据库抽象层（PostgreSQL），替代原来的 sqlite3
@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, StreamingResponse  # StreamingResponse 用于 SSE 流式输出
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 import uvicorn
 
 # RAG 模块导入
@@ -56,6 +56,8 @@ from logging_setup import setup_logging, bind_request_id, clear_context
 from agent import task_store
 from agent.task_store import ensure_agent_tasks_table
 from agent.subgraphs.ingest import nodes as ingest_nodes
+# 切片 2：confirm 接口校验人工编辑提案用的白名单与 Pydantic 模型
+from agent.subgraphs.ingest.state import EDITABLE_PROPOSAL_FIELDS, Proposal
 
 import threading
 
@@ -162,10 +164,12 @@ class GraphChatResponse(BaseModel):
     reply: str
 
 class IngestConfirmRequest(BaseModel):
-    """8.1 灌库任务人工确认请求体；切片 1 只接受 ok / discard。"""
+    """8.1 灌库任务人工确认请求体；切片 2 HITL#1 支持 proposal_patch 编辑提案。"""
     # 语法：Literal 限定枚举；此刻 confirm 请求体的 decision 只能是 "ok" 或 "discard"，其他值 422
     decision: Literal["ok", "discard"]
-    
+    # 切片 2：HITL#1 请求 ok 时可带编辑补丁（白名单字段）；用 Any 让非对象也能统一返回 400
+    proposal_patch: Any = None
+
 
 
 # —— 数据库操作（全部委托给 db.py，底层 PostgreSQL）
@@ -943,7 +947,11 @@ def get_ingest_task(task_id: str):
 
 @app.post("/api/ingest/tasks/{task_id}/confirm")
 def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
-    """提交某次 HITL 的人工决定（切片 1 只接受 ok / discard）。"""
+    """提交某次 HITL 的人工决定；切片 2：HITL#1 可带 proposal_patch 编辑提案。
+
+    非法编辑（非对象 / 非白名单字段 / 非法重叠或 child_size > parent_size /
+    非 HITL#1 / discard 携带 patch）统一 400，且不改任务状态与提案。
+    """
     task = task_store.get_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -956,8 +964,39 @@ def confirm_ingest_task(task_id: str, req: IngestConfirmRequest):
             status_code=409,
             detail=f"当前状态 {task['status']} 不在等待确认中",
         )
-    # 恢复图：传 resume_value={"decision": ...}；同一 task 已有线程在跑则返回 False → 409
-    if not _start_ingest_thread(task_id, resume_value={"decision": req.decision}):
+
+    resume_value: dict[str, Any] = {"decision": req.decision}
+    if req.proposal_patch is not None:
+        patch = req.proposal_patch
+        # 仅允许 waiting_confirm_1 且 decision=ok 时携带 patch
+        if not isinstance(patch, dict):
+            raise HTTPException(status_code=400, detail="proposal_patch 必须是 JSON 对象")
+        if task["status"] != task_store.STATUS_WAITING_CONFIRM_1:
+            raise HTTPException(status_code=400, detail="只有 HITL#1 允许编辑提案")
+        if req.decision != "ok":
+            raise HTTPException(status_code=400, detail="discard 时不能携带 proposal_patch")
+        
+        # 白名单校验：confidence/reason 及其他未知键都不可编辑
+        unknown = sorted(key for key in patch if key not in EDITABLE_PROPOSAL_FIELDS)
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"proposal_patch 包含不可编辑字段: {', '.join(unknown)}",
+            )
+        payload = task.get("payload") or {}
+        current = payload.get("proposal")
+        if not isinstance(current, dict):
+            raise HTTPException(status_code=400, detail="当前任务没有可编辑的提案")
+        try:
+            # 当前提案 || patch 后走和模型提案同一套 Proposal 校验（含 child_size <= parent_size）
+            Proposal.model_validate({**current, **patch})
+        except ValidationError as exc:
+            raise HTTPException(status_code=400, detail=f"提案校验失败: {exc}")
+        resume_value["proposal_patch"] = patch
+
+    # 恢复图：传 resume_value；同一 task 已有线程在跑则返回 False → 409
+    # 启动一个后台线程，返回 200 给前端页面，此时图还没完成
+    if not _start_ingest_thread(task_id, resume_value=resume_value):
         raise HTTPException(status_code=409, detail="任务正在处理中，请稍候")
     return {"ok": True, "task_id": task_id, "decision": req.decision}
 
@@ -987,7 +1026,10 @@ async def _ingest_events_stream(task_id: str):
                 "current_node": task.get("current_node"),  # 当前节点名
                 "progress": progress,                  # 时间线列表（payload.progress）
                 "proposal": payload.get("proposal"),   # HITL#1 展示用
+                "proposal_original": payload.get("proposal_original"),          # 切片 2：模型原始提案
+                "proposal_edited_fields": payload.get("proposal_edited_fields"),# 切片 2：实际改动字段
                 "staging": payload.get("staging"),     # HITL#2 展示用
+                "dedup": payload.get("dedup"),         # 切片 2：去重/同名判断结果
                 "commit_result": payload.get("commit_result"),
                 "verify_result": payload.get("verify_result"),
                 "error": task.get("error"),
@@ -999,6 +1041,7 @@ async def _ingest_events_stream(task_id: str):
             task_store.STATUS_SUCCEEDED,
             task_store.STATUS_FAILED,
             task_store.STATUS_DISCARDED,
+            task_store.STATUS_SKIPPED,
         ):
             return
         await asyncio.sleep(0.5)   # 每 0.5 秒轮询一次 PG

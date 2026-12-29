@@ -80,10 +80,23 @@ def init_db():
                     file_size    INTEGER NOT NULL,
                     object_key   TEXT NOT NULL UNIQUE,
                     file_md5     TEXT NOT NULL,
+                    content_hash TEXT NOT NULL DEFAULT '',
                     parent_count INTEGER DEFAULT 0,
                     child_count  INTEGER DEFAULT 0,
                     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
+            """)
+            # 切片 2 迁移：老库 documents 表没有 content_hash 列；IF NOT EXISTS 幂等
+            cur.execute("""
+                ALTER TABLE documents
+                ADD COLUMN IF NOT EXISTS content_hash TEXT NOT NULL DEFAULT ''
+            """)
+            # 切片 2 并发兜底：非空 content_hash 全局唯一；
+            # WHERE 让切片2之前的旧数据（全是空串 ''）不互相冲突，只约束真正算过哈希的新文档，即 content_hash 非空的行
+            cur.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_content_hash_unique
+                ON documents (content_hash)
+                WHERE content_hash <> ''
             """)
         conn.commit()
     finally:
@@ -269,6 +282,28 @@ def load_messages_with_time(session_id: str) -> list[dict]:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
+_DOCUMENT_COLUMNS = (
+    "id, filename, file_type, file_size, object_key, file_md5, content_hash, "
+    "parent_count, child_count, created_at"
+)
+
+
+def _document_row_to_dict(row: tuple) -> dict:
+    """把 documents 表的一行按 _DOCUMENT_COLUMNS 顺序转成 API/节点使用的 dict。"""
+    return {
+        "id": row[0],
+        "filename": row[1],
+        "file_type": row[2],
+        "file_size": row[3],
+        "object_key": row[4],
+        "file_md5": row[5],
+        "content_hash": row[6],         # 切片 2 新增：解析后纯文本的 SHA-256（旧数据为空串）
+        "parent_count": row[7],
+        "child_count": row[8],
+        "created_at": str(row[9]),
+    }
+
+
 def save_document(
     filename: str,
     file_type: str,
@@ -277,6 +312,7 @@ def save_document(
     file_md5: str,
     parent_count: int,
     child_count: int,
+    content_hash: str = "",
 ) -> int:
     """
     写入一条文档记录，返回自增 ID。
@@ -285,6 +321,7 @@ def save_document(
     使用 UPSERT：同名文件内容更新（indexer 走 updated 分支）时 object_key
     已存在，直接 INSERT 会撞 UNIQUE 约束让整个上传接口 500，所以这里改成
     冲突时更新元数据。
+    content_hash 带默认值 ""：旧 /api/upload 路径不改调用也能跑，空串不参与去重。
     """
     conn = _get_conn()
     try:
@@ -292,19 +329,22 @@ def save_document(
             cur.execute(
                 """
                 INSERT INTO documents
-                    (filename, file_type, file_size, object_key, file_md5, parent_count, child_count)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (filename, file_type, file_size, object_key, file_md5,
+                     content_hash, parent_count, child_count)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (object_key) DO UPDATE SET
                     filename     = EXCLUDED.filename,
                     file_type    = EXCLUDED.file_type,
                     file_size    = EXCLUDED.file_size,
                     file_md5     = EXCLUDED.file_md5,
+                    content_hash = EXCLUDED.content_hash,
                     parent_count = EXCLUDED.parent_count,
                     child_count  = EXCLUDED.child_count,
                     created_at   = CURRENT_TIMESTAMP
                 RETURNING id
                 """,
-                (filename, file_type, file_size, object_key, file_md5, parent_count, child_count),
+                (filename, file_type, file_size, object_key, file_md5,
+                 content_hash, parent_count, child_count),
             )
             doc_id = cur.fetchone()[0]
         conn.commit()
@@ -322,27 +362,66 @@ def list_documents() -> list[dict]:
     conn = _get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT id, filename, file_type, file_size, object_key,
-                       file_md5, parent_count, child_count, created_at
+            cur.execute(f"""
+                SELECT {_DOCUMENT_COLUMNS}
                 FROM documents
                 ORDER BY created_at DESC
             """)
             rows = cur.fetchall()
-        return [
-            {
-                "id": row[0],
-                "filename": row[1],
-                "file_type": row[2],
-                "file_size": row[3],
-                "object_key": row[4],
-                "file_md5": row[5],
-                "parent_count": row[6],
-                "child_count": row[7],
-                "created_at": str(row[8]),
-            }
-            for row in rows
-        ]
+        return [_document_row_to_dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_latest_document_by_content_hash(content_hash: str) -> dict | None:
+    """按 content_hash 查最新一条文档台账；没有返回 None。
+
+    切片 2 去重第 1 优先级：同一份解析后内容（不限文件名）已在库里。
+    content_hash 为空串直接返回 None（旧文档不回填，不参与去重）。
+    同 hash 理论上唯一；这里仍按 created_at 倒序取一条，兼容唯一索引建立前的历史数据。
+    """
+    if not content_hash:
+        return None
+    conn = _get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_DOCUMENT_COLUMNS}
+                FROM documents
+                WHERE content_hash = %s AND content_hash <> ''
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (content_hash,),
+            )
+            row = cur.fetchone()
+        return _document_row_to_dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_latest_document_by_filename(filename: str) -> dict | None:
+    """按 filename 精确匹配最新一条文档台账；没有返回 None。
+
+    切片 2 同名 upsert 第 2 优先级：filename 字符串完全相同（含扩展名、区分大小写）。
+    历史若有多条同名行，只取 created_at 最新的一条（相同时间用 id 大者兜底）。
+    """
+    conn = _get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT {_DOCUMENT_COLUMNS}
+                FROM documents
+                WHERE filename = %s
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (filename,),
+            )
+            row = cur.fetchone()
+        return _document_row_to_dict(row) if row else None
     finally:
         conn.close()
 

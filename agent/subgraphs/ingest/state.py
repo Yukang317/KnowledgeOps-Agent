@@ -13,10 +13,27 @@
 from __future__ import annotations
 
 import json
+import hashlib              # Python 自带哈希库，hashlib.sha256(...).hexdigest() 出 64 位小写十六进制
+import unicodedata          # Unicode 归一化工具，unicodedata.normalize("NFC", text)
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field, model_validator
+
+# 切片 2：HITL#1 允许人工编辑的提案字段白名单（顺序也用于 proposal_edited_fields）
+# 不在这个元组里的字段（confidence / reason 等）只读留档，patch 里出现就拒绝
+EDITABLE_PROPOSAL_FIELDS = (
+    "title",            # 提案标题，例 "RAG 架构学习笔记"（1~200 字符）
+    "category",         # 文档分类，例 "技术笔记"（自由文本，只用于展示和任务留档）
+    "tags",             # 标签列表，例 ["RAG", "检索"]（最多 10 个）
+    "summary",          # 文档摘要，例 "介绍混合检索与父子分块"（最多 1000 字符）
+    "should_ingest",    # 是否建议入库，例 True / False
+    "chunk_strategy",   # 切分算法："markdown"（按标题）/ "text"（纯文本递归）
+    "parent_size",      # 父块大小（字符数），例 2048
+    "parent_overlap",   # 父块重叠（字符数），例 128
+    "child_size",       # 子块大小（字符数），例 512
+    "child_overlap",    # 子块重叠（字符数），例 64
+)
 
 
 class Proposal(BaseModel):
@@ -44,13 +61,16 @@ class Proposal(BaseModel):
     # 所有字段类型检查完之后，再跑整体规划
     @model_validator(mode="after")
     def _check_overlap(self) -> "Proposal":
-        """跨字段校验：重叠不能大于等于块大小。"""
+        """跨字段校验：重叠不能大于等于块大小，子块不能大于父块。"""
         # 重叠大于等于块大小会让切分异常或死循环，所以拒绝
         if self.parent_overlap >= self.parent_size:
             raise ValueError("parent_overlap 必须小于 parent_size")
         # 子块同理
         if self.child_overlap >= self.child_size:
             raise ValueError("child_overlap 必须小于 child_size")
+        # 切片 2 补的跨字段约束：子块比父块还大，父子归属关系没有意义
+        if self.child_size > self.parent_size:
+            raise ValueError("child_size 不能大于 parent_size")
         return self
 
     @classmethod
@@ -114,6 +134,8 @@ class IngestState(TypedDict, total=False):
 
     # ── 各节点产物：由节点 return 合并进来，下一节点读取 ──
     analysis: dict[str, Any]    # analyze 产物：char_count/line_count/heading_count/preview...
+    content_hash: str           # analyze 产物：解析后纯文本的 SHA-256（64 位小写十六进制），去重键
+    dedup: dict[str, Any]       # dedup 产物：matched/write_mode/target_object_key/content_hash 等
     proposal: dict[str, Any]    # propose 产物：Proposal 校验后存成 dict
     staging: dict[str, Any]     # apply 产物：切分摘要（父块数/子块数/预览）
 
@@ -126,6 +148,37 @@ class IngestState(TypedDict, total=False):
     verify_result: dict[str, Any]   # verify 产物：ok + checks 明细
     progress: list[dict[str, Any]]  # 按执行顺序累积的 NodeResult 字典，给页面/SSE 看
     error: str            # 错误信息字段（实际异常由 run_ingest_graph 写进任务行）
+
+
+def compute_content_hash(text: str) -> str:
+    """计算解析后纯文本的 content_hash（跨文件名识别「同一份知识」）。
+
+    算法（切片 2 规格 3.1）：
+      1. 把 \\r\\n 和 \\r 统一替换成 \\n（只影响哈希输入，不改原文件）；
+      2. unicodedata.normalize("NFC", ...) 统一 Unicode 组合形式；
+      3. UTF-8 编码后取 SHA-256 小写十六进制（64 字符）。
+
+    输入:
+        text: 解析后的纯文本（analyze_node 里 parse 出来的全文）。
+    输出:
+        64 位小写十六进制字符串；同一个语义文本（换行/Unicode 组合形式不同）
+        得到同一个值。
+    边界:
+        故意不做逐行 rstrip（Markdown 行尾两个空格可能是硬换行），
+        不做分词/去标点/改大小写。
+    """
+    # Windows 换行 \r\n 和旧 Mac 换行 \r 都统一成 \n，否则同一份文档在两台机器解析出来哈希不同
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # 把等价但编码不同的字符统一成同一种写法。例："e\u0301"（e + 组合重音）和 "\u00e9"（预组合 é）经 NFC 后都变成 "\u00e9"
+    normalized = unicodedata.normalize("NFC", normalized)
+
+    # 字符串 -(utf-8)> 字节串 -> 64位小写十六进制
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    
+    
+    
+    raise NotImplementedError("compute_content_hash 待用户实现")
 
 
 def parse_proposal_json(raw: str) -> Proposal:

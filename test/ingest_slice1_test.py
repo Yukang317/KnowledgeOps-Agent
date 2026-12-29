@@ -239,6 +239,9 @@ class IngestGraphTest(unittest.TestCase):
             patch.object(nodes, "_minio_exists", return_value=True),
             patch.object(nodes, "_fetch_file_bytes", return_value=b"hello"),
             patch.object(nodes, "_parse_document_bytes", return_value="# 标题\n\n正文内容"),
+            # 切片 2：dedup 节点会查 PG；切片 1 主流程这里模拟“库里没有重复/同名”
+            patch.object(nodes, "_find_document_by_content_hash", return_value=None),
+            patch.object(nodes, "_find_document_by_filename", return_value=None),
             patch.object(
                 nodes,
                 "invoke_llm",
@@ -283,7 +286,7 @@ class IngestGraphTest(unittest.TestCase):
             self.assertEqual(slot.tasks["t1"]["payload"]["proposal"]["title"], VALID_PROPOSAL["title"])
             self.assertEqual(
                 [p["node"] for p in slot.tasks["t1"]["payload"]["progress"]],
-                ["intake", "analyze", "propose"],
+                ["intake", "analyze", "dedup", "propose"],
             )
 
             out2 = graph.invoke(Command(resume={"decision": "ok"}), config=cfg)
@@ -301,7 +304,7 @@ class IngestGraphTest(unittest.TestCase):
             nodes_seq = [p["node"] for p in slot.tasks["t1"]["payload"]["progress"]]
             self.assertEqual(
                 nodes_seq,
-                ["intake", "analyze", "propose", "hitl_1", "apply", "hitl_2", "commit", "verify"],
+                ["intake", "analyze", "dedup", "propose", "hitl_1", "apply", "hitl_2", "commit", "verify"],
             )
         finally:
             for p in patches:

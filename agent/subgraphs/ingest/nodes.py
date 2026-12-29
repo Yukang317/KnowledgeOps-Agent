@@ -20,14 +20,17 @@ import uuid
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END
 from langgraph.types import Command, interrupt
 
 from agent import task_store
 from agent.llm_setting import invoke_llm
 from agent.subgraphs.ingest.state import (
+    EDITABLE_PROPOSAL_FIELDS,
     IngestState,
     NodeResult,
     Proposal,
+    compute_content_hash,
     parse_proposal_json,
 )
 from logging_setup import bind_job_id, clear_context
@@ -165,6 +168,81 @@ def _get_vector_store():
     return MilvusVectorStore()
 
 
+def _find_document_by_content_hash(content_hash: str) -> dict[str, Any] | None:
+    """按 content_hash 查 PG documents 最新一行；封装成函数方便测试 patch。"""
+    from db import get_latest_document_by_content_hash
+    return get_latest_document_by_content_hash(content_hash)
+
+
+def _find_document_by_filename(filename: str) -> dict[str, Any] | None:
+    """按 filename 查 PG documents 最新一行；封装成函数方便测试 patch。"""
+    from db import get_latest_document_by_filename
+    return get_latest_document_by_filename(filename)
+
+
+def _classify_dedup(
+    content_hash: str,
+    filename: str,
+    new_object_key: str,
+) -> dict[str, Any]:
+    """按切片 2 规格 3.2 的优先级判断本次上传属于哪种情况。
+
+    输入:
+        content_hash: analyze 算出的解析后纯文本 SHA-256。
+        filename: 本次上传的文件名。
+        new_object_key: prepare_upload 按日期算的新路径（新建时用）。
+    输出 dict:
+        1) 内容重复: {"matched": True, "content_hash": ...,
+                      "matched_object_key": 旧 object_key, "matched_filename": 旧文件名}
+        2) 同名 upsert: {"matched": False, "content_hash": ..., "write_mode": "updated",
+                         "target_object_key": 旧 object_key, "matched_filename": 旧文件名}
+        3) 新文档: {"matched": False, "content_hash": ..., "write_mode": "new",
+                    "target_object_key": new_object_key, "matched_filename": None}
+    副作用:
+        读 PG documents（经 _find_document_by_content_hash / _find_document_by_filename）。
+    """
+    # 第 1 优先级：内容查重（不限文件名）
+    # ========= 命中返回命中内容哈希时返回 matched_object_key，但该分支马上
+    # Command(goto=END) 标 skipped，这个旧 key 只是记在 payload.dedup 里给人看，不会拿去写
+    # content_hash = "9f2c..."
+    by_hash = _find_document_by_content_hash(content_hash)  # 内部调 db.get_latest_document_by_content_hash
+
+    if by_hash:
+        return {
+            "matched": True,                                # 此刻 = True，表示内容重复
+            "content_hash": content_hash,                   # 本次内容的哈希（64位）
+            "matched_object_key": by_hash["object_key"],    # 库里已存在的那篇的路径，例 "documents/2026/10/other.md"
+            "matched_filename": by_hash["filename"],        # 库里已存在的那篇的文件名，例 "other.md"
+        }
+    
+    # 第 2 优先级：文件同名 upsert
+    # ===============唯一进行“写入”的行为，写入目标旧路径===========
+    # 为什么复用旧 object_key：跨月上传同名文件时，日期拼出来的新路径会变，复用旧路径才能更新同一篇文档
+    by_name = _find_document_by_filename(filename)
+
+    if by_name:
+        return {
+            "matched": False,                   # 不是重复，要继续走LLM提案和两次确认
+            "content_hash": content_hash,       # 新版本的哈希（和旧的 content_hash 不同）
+            "write_mode": "updated",            # 写入模式：更新已有文档
+            "target_object_key": by_name["object_key"],     # 写入目标复用旧路径
+            "matched_filename": by_name["filename"],        # 旧文档文件名（页面展示用）
+        }
+
+    # 第 3 优先级：新文档
+    # 此刻值：new_object_key = prepare_upload 按日期算的 "documents/2026/12/fresh.md"
+    return {
+        "matched": False,                       # 不重复
+        "content_hash": content_hash,           # 本次内容哈希
+        "write_mode": "new",                    # 写入模式：新建文档
+        "target_object_key": new_object_key,    # 新建时用日期路径
+        "matched_filename": None,               # 没有旧文档
+    }
+    
+    
+    raise NotImplementedError("_classify_dedup 待用户实现")
+
+
 def _split_and_build(
     text: str,
     filename: str,
@@ -246,11 +324,15 @@ def _commit_document(
     object_key: str,
     file_md5: str,
     proposal: dict[str, Any],
+    content_hash: str = "",
+    write_mode: str = "new",
 ) -> dict[str, Any]:
     """三存储写入 + BM25 增量；复用 DocumentIndexer 的失败回滚。
 
     顺序：DocumentIndexer.index_document 写 MinIO + Milvus → save_document 写 PG 台账
     → _update_bm25 更新内存关键词索引。
+    切片 2：object_key 是最终写入目标（同名 upsert 为旧路径），content_hash 写入 PG，
+    write_mode="updated" 时即使 indexer 返回 new 也先删旧 BM25 再添加新子块。
     """
     from db import save_document
     from rag.indexer import DocumentIndexer
@@ -265,7 +347,13 @@ def _commit_document(
     }
     indexer = DocumentIndexer()
     # 语法：DocumentIndexer.index_document 负责解析、分块、向量化、写 MinIO + Milvus（含更新回滚）
-    result = indexer.index_document(file_data, filename, chunk_params=chunk_params)
+    # 切片 2：object_key 作为写入目标透传（同名 upsert 用旧路径；新建用任务创建时算的路径）
+    result = indexer.index_document(
+        file_data,
+        filename,
+        chunk_params=chunk_params,
+        object_key=object_key,
+    )
 
     if result["status"] == "skipped":
         # 同名路径已有相同 MD5 内容：indexer 没写入，只返回 skipped；不写 PG、不动 BM25
@@ -274,6 +362,7 @@ def _commit_document(
             "status": "skipped",
             "object_key": object_key,
             "file_md5": file_md5,
+            "content_hash": content_hash,
             "parent_count": 0,
             "child_count": 0,
             "bm25_updated": False,
@@ -282,7 +371,7 @@ def _commit_document(
         }
 
     try:
-        # PG 台账写入；如果 Content_hash 出现俩文件相同的唯一索引冲突，这里抛异常
+        # PG 台账写入；如果 content_hash 唯一的索引冲突，这里抛异常走上面的失败处理
         # 此刻用 result 里的 object_key / file_md5 / 计数（来自 indexer 的实际结果）
         save_document(
             filename,
@@ -292,24 +381,28 @@ def _commit_document(
             result["file_md5"],
             result["parent_count"],
             result["child_count"],
+            content_hash=content_hash,
         )
     except Exception:
         # PG 台账写入失败：新文档尽量删掉刚写入的 Milvus/MinIO；更新场景保留错误给上层
         if result["status"] == "new":
             try:
-                indexer.delete_document(object_key)     # 补偿清理 MinIO + Milvus
+                indexer.delete_document(result["object_key"])     # 补偿清理 MinIO + Milvus
             except Exception:
                 # 补偿失败只能记日志，不能掩盖原始 PG 异常（下面 raise 重新抛出原异常）
-                logger.exception("PG 写入失败后清理新文档也失败: %s", object_key)
+                logger.exception("PG 写入失败后清理新文档也失败: %s", result["object_key"])
         raise
 
     # 最后更新内存 BM25；失败不影响本函数返回 ok（bm25_updated=False 会记录在结果里）
-    bm25_info = _update_bm25(object_key, result["file_md5"], result["status"] == "updated")
+    # 切片 2：同名 upsert 时即使 indexer 因 Milvus 缺旧行返回 new，也要先删旧 BM25 再加新块
+    force_bm25_update = (result["status"] == "updated") or (write_mode == "updated")
+    bm25_info = _update_bm25(result["object_key"], result["file_md5"], force_bm25_update)
     return {
         "ok": True,
         "status": result["status"],              # "new" / "updated"
         "object_key": result["object_key"],
         "file_md5": result["file_md5"],
+        "content_hash": content_hash,
         "parent_count": result["parent_count"],
         "child_count": result["child_count"],
         "bm25_updated": bm25_info.get("updated", False),
@@ -323,23 +416,26 @@ def _verify_document(
     filename: str,
     file_md5: str,
     commit_result: dict[str, Any],
+    content_hash: str = "",
 ) -> dict[str, Any]:
     """核对 PG 台账 / Milvus 父子块 / BM25 是否可查到。
 
     每段独立 try/except：某一处查询失败只把对应 check 置失败，不影响其他两处继续检查。
+    切片 2：额外核对 PG documents.content_hash 与本次解析文本的哈希是否一致。
     返回 {"ok": bool, "checks": {...}, "filename": filename}。
     """
     from db import list_documents
 
     checks: dict[str, Any] = {}     # 汇总所有检查项，最终给 verify_result.checks
 
-    # ① 查 PG 台账：找 object_key 对应的行，比对 md5 和计数
+    # ① 查 PG 台账：找 object_key 对应的行，比对 md5 / content_hash 和计数
     try:
         docs = list_documents()
         row = next((d for d in docs if d["object_key"] == object_key), None)
         checks["pg_found"] = row is not None
         if row:
             checks["pg_md5_match"] = row.get("file_md5") == file_md5
+            checks["pg_content_hash_match"] = row.get("content_hash") == content_hash
             checks["pg_parent_count"] = row.get("parent_count")
             checks["pg_child_count"] = row.get("child_count")
     except Exception as exc:
@@ -386,10 +482,11 @@ def _verify_document(
         checks["bm25_ok"] = False
         checks["bm25_error"] = str(exc)
 
-    # 总算术：PG 找到 + md5 对上 + Milvus ok + BM25 不是明确 False
+    # 总算术：PG 找到 + md5/content_hash 对上 + Milvus ok + BM25 不是明确 False
     ok = bool(
         checks.get("pg_found")
         and checks.get("pg_md5_match", True)
+        and checks.get("pg_content_hash_match", True)
         and checks.get("milvus_ok")
         and checks.get("bm25_ok") is not False
     )
@@ -490,7 +587,7 @@ def intake_node(state: IngestState) -> dict[str, Any]:
 
 
 def analyze_node(state: IngestState) -> dict[str, Any]:
-    """第二站：下载原文 → 解析成纯文本 → 统计字符/行/标题数 → 存 4000 字预览。"""
+    """第二站：下载原文 → 解析成纯文本 → 算 content_hash → 统计字符/行/标题数 → 存 4000 字预览。"""
     t0 = time.monotonic()
     task_id = state["task_id"]              # 输入1：任务id，同thread_id和job_id
     file_type = state.get("file_type") or os.path.splitext(state["filename"])[1].lower()
@@ -502,6 +599,9 @@ def analyze_node(state: IngestState) -> dict[str, Any]:
     text = _parse_document_bytes(file_data, file_type)
     if not text or not text.strip():
         raise ValueError("解析后内容为空")
+
+    # 切片 2：解析后纯文本的 SHA-256，跨文件名识别同一份知识（和 file_md5 各管一件事）
+    content_hash = compute_content_hash(text)
 
     # 只截前 4000 字，不把全文塞进 state
     preview = text[:MAX_PROPOSAL_PREVIEW_CHARS]
@@ -522,13 +622,80 @@ def analyze_node(state: IngestState) -> dict[str, Any]:
         _elapsed_ms(t0),
         {"char_count": analysis["char_count"]},
     )
-    # 写任务行：progress + analysis 两个键
+    # 写任务行：progress + analysis + content_hash（页面/排查可见）
     _update_task(
         task_id,
-        payload_patch={"progress": progress, "analysis": analysis},
+        payload_patch={
+            "progress": progress,
+            "analysis": analysis,
+            "content_hash": content_hash,
+        },
     )
-    # 返回给 state：下一节点 propose 读 analysis
-    return {"analysis": analysis, "progress": progress}
+    # 返回给 state：下一节点 dedup 读 content_hash
+    return {
+        "analysis": analysis,
+        "content_hash": content_hash,
+        "progress": progress,
+    }
+
+
+def dedup_node(state: IngestState) -> Command:
+    """去重站：按 content_hash / filename 判断重复、同名 upsert 还是新文档。
+
+    重复：不调 LLM、不进 HITL，删临时文件并把任务标 skipped，图直接走到 END；
+    不重复：把判断结果写进 state/payload，Command(goto="propose") 继续。
+    副作用：更新 agent_tasks（status/current_node/payload.progress/payload.dedup），
+    重复时删除 staging 临时文件。
+    """
+    t0 = time.monotonic()
+    task_id = state["task_id"]
+    _update_task(task_id, status=task_store.STATUS_RUNNING, current_node="dedup")
+
+    # 此刻 = analyze 刚算出的 64 位哈希
+    content_hash = state.get("content_hash") or ""
+    # 判断文件上传的三种情况
+    dedup = _classify_dedup(content_hash, state["filename"], state["object_key"])
+
+    # _classify_dedup() 说“内容重复”
+    if dedup.get("matched"):
+        progress = _append_progress(
+            state,
+            "dedup",
+            True,
+            f"内容重复，跳过入库（已存在：{dedup.get('matched_filename')}）",
+            _elapsed_ms(t0),
+            dedup,
+        )
+        # 重复任务不会走到 verify/cleanup，临时区原文在这里顺手清掉，避免孤儿文件
+        staging_cleanup = _delete_staging_file(state)
+        _update_task(
+            task_id,
+            status=task_store.STATUS_SKIPPED,
+            current_node="dedup",
+            payload_patch={
+                "progress": progress,
+                "dedup": dedup,
+                "staging_cleanup": staging_cleanup,
+            },
+        )
+        return Command(goto=END, update={"dedup": dedup, "progress": progress})
+
+    message = (
+        "未重复，继续生成提案"
+        if dedup.get("write_mode") == "new"
+        else "同名文件，继续生成提案（后续将更新已有文档）"
+    )
+    progress = _append_progress(
+        state,
+        "dedup",
+        True,
+        message,
+        _elapsed_ms(t0),
+        dedup,
+    )
+    _update_task(task_id, payload_patch={"progress": progress, "dedup": dedup})
+    return Command(goto="propose", update={"dedup": dedup, "progress": progress})
+
 
 
 def build_proposal_messages(
@@ -619,7 +786,12 @@ def propose_node(state: IngestState) -> dict[str, Any]:
 
 
 def hitl_1_node(state: IngestState) -> Command:
-    """第一次人工确认：展示 proposal，等 ok/discard 后选择去 apply 或 cleanup。"""
+    """第一次人工确认：展示 proposal，等 ok/discard 后选择去 apply 或 cleanup。
+
+    切片 2：ok 时可带 proposal_patch（白名单字段），按“原提案 || patch”重新
+    Proposal.model_validate；通过后把最终提案写回 state 与 payload.proposal，
+    首次实际改动另存 payload.proposal_original + proposal_edited_fields。
+    """
     task_id = state["task_id"]
     # 第一次进入节点时：先写任务行 status=waiting_confirm_1、current_node=hitl_1
     # 为什么先写：页面/SSE 每 0.5 秒查 agent_tasks，要靠这行知道“现在在等人工”
@@ -642,15 +814,49 @@ def hitl_1_node(state: IngestState) -> Command:
     # 恢复时 confirm 传进来的 Command(resume=...) 的值，会成为 interrupt() 的返回值
     decision = _normalize_decision(resume_value)    # 只接受 ok / discard，其他值抛 ValueError
 
+    # 切片 2：从 resume_value 取可选的 proposal_patch（confirm 接口已先校验过一轮）
+    patch = resume_value.get("proposal_patch") if isinstance(resume_value, dict) else None
+    extra_update: dict[str, Any] = {}      # 需要更新进图 state 的字段
+    extra_payload: dict[str, Any] = {}     # 需要写进 agent_tasks.payload 的字段
+    if patch is not None:
+        # 放弃这个任务，后续走 cleanup，提案没地方会用到。如果允许 discard 带 patch 而不报错，用户会误以为自己的修改被保存了，实际整个任务已经被放弃
+        if decision != "ok":
+            raise ValueError("discard 时不能携带 proposal_patch")
+        if not isinstance(patch, dict):
+            raise ValueError("proposal_patch 必须是 JSON 对象而非 JSON 数组")
+        
+        unknown = [key for key in patch if key not in EDITABLE_PROPOSAL_FIELDS]
+        if unknown:
+            raise ValueError(f"proposal_patch 包含不可编辑字段: {', '.join(sorted(unknown))}")
+        
+        original = Proposal.model_validate(state.get("proposal") or {}).model_dump()
+        # 当前提案 || patch：patch 里的字段覆盖原值，其余保持模型输出
+        final = Proposal.model_validate({**original, **patch}).model_dump()
+        # 实际发生变化的字段（白名单顺序，只记值真的变了的）
+        edited_fields = [
+            key for key in EDITABLE_PROPOSAL_FIELDS
+            if original.get(key) != final.get(key)
+        ]
+        extra_update["proposal"] = final
+        extra_payload["proposal"] = final
+        if edited_fields:
+            # 只留一份模型原始提案；同一份任务的 proposal_edited_fields 记录实际改动字段
+            extra_payload["proposal_original"] = original
+            extra_payload["proposal_edited_fields"] = edited_fields
+
     # 注意：下面这句必须在 interrupt 之后
     # 为什么：恢复时 LangGraph 会从本节点开头重跑；interrupt 前面的代码会执行两次进而重复追加一条 progress；
     # progress 和 decision 只能在拿到恢复值之后记一次
     progress = _append_progress(state, "hitl_1", True, f"人工确认#1：{decision}")
-    _update_task(task_id, payload_patch={"progress": progress, "decision1": decision})
+    _update_task(
+        task_id,
+        payload_patch={"progress": progress, "decision1": decision, **extra_payload},
+    )
 
+    update = {"decision1": decision, "progress": progress, **extra_update}
     if decision == "ok":
-        return Command(goto="apply", update={"decision1": decision, "progress": progress})
-    return Command(goto="cleanup", update={"decision1": decision, "progress": progress})
+        return Command(goto="apply", update=update)
+    return Command(goto="cleanup", update=update)
 
 
 def apply_node(state: IngestState) -> dict[str, Any]:
@@ -670,6 +876,10 @@ def apply_node(state: IngestState) -> dict[str, Any]:
     parents, children = _split_and_build(text, filename, file_type, proposal.model_dump())
 
     # staging 只存切分摘要（计数/参数/前 200 字预览），不存全部块；真正落库在 commit
+    # 切片 2：增量 write_mode / target_object_key，让 HITL#2 明确看到“新建”还是“更新已有文档”
+    dedup = state.get("dedup") or {}
+    write_mode = dedup.get("write_mode", "new")
+    target_object_key = dedup.get("target_object_key") or state["object_key"]
     staging = {
         "parent_count": len(parents),
         "child_count": len(children),
@@ -680,6 +890,8 @@ def apply_node(state: IngestState) -> dict[str, Any]:
         "child_overlap": proposal.child_overlap,
         "first_parent_preview": parents[0].content[:200] if parents else "",
         "child_preview": [c.content[:200] for c in children[:3]],
+        "write_mode": write_mode,
+        "target_object_key": target_object_key,
     }
 
     progress = _append_progress(
@@ -724,12 +936,20 @@ def hitl_2_node(state: IngestState) -> Command:
     return Command(goto="cleanup", update={"decision2": decision, "progress": progress})
 
 
-def commit_node(state: IngestState) -> dict[str, Any]:
-    """唯一写最终三存储的节点：先查幂等，再写 MinIO/Milvus/PG/BM25 并记结果。"""
+def commit_node(state: IngestState) -> Command | dict[str, Any]:
+    """唯一写最终三存储的节点：先查幂等/重复兜底，再写 MinIO/Milvus/PG/BM25 并记结果。
+
+    切片 2：写入目标取 dedup 给的 target_object_key（同名 upsert 为旧路径），
+    把 content_hash / write_mode 传给 _commit_document；commit 前再查一次
+    content_hash，若别的任务已写入相同内容则直接标 skipped 结束。
+    """
     t0 = time.monotonic()
     task_id = state["task_id"]
-    object_key = state["object_key"]
     filename = state["filename"]
+    content_hash = state.get("content_hash") or ""
+    dedup = state.get("dedup") or {}
+    target_object_key = dedup.get("target_object_key") or state["object_key"]
+    write_mode = dedup.get("write_mode", "new")
     _update_task(task_id, status=task_store.STATUS_COMMITTING, current_node="commit")
 
     task = task_store.get_task(task_id) or {}
@@ -749,6 +969,37 @@ def commit_node(state: IngestState) -> dict[str, Any]:
         _update_task(task_id, payload_patch={"progress": progress})
         return {"commit_result": existing, "progress": progress}
 
+    # 切片 2 并发兜底：dedup 节点之后到 commit 之前，另一任务可能已把相同内容写进 PG
+    if content_hash:
+        existed = _find_document_by_content_hash(content_hash)
+        if existed and existed["object_key"] != target_object_key:
+            matched = {
+                "matched": True,
+                "content_hash": content_hash,
+                "matched_object_key": existed["object_key"],
+                "matched_filename": existed["filename"],
+            }
+            progress = _append_progress(
+                state,
+                "commit",
+                True,
+                f"提交前复查发现内容已入库，跳过（已存在：{existed['filename']}）",
+                _elapsed_ms(t0),
+                matched,
+            )
+            staging_cleanup = _delete_staging_file(state)
+            _update_task(
+                task_id,
+                status=task_store.STATUS_SKIPPED,
+                current_node="commit",
+                payload_patch={
+                    "progress": progress,
+                    "dedup": matched,
+                    "staging_cleanup": staging_cleanup,
+                },
+            )
+            return Command(goto=END, update={"dedup": matched, "progress": progress})
+
     # 状态里不存全文，commit 时再从 MinIO 临时区下载一次；proposal 也再校验一次
     file_data = _fetch_file_bytes(_file_key(state))
     proposal = Proposal.model_validate(state.get("proposal") or {})
@@ -756,9 +1007,11 @@ def commit_node(state: IngestState) -> dict[str, Any]:
     result = _commit_document(
         filename,
         file_data,
-        object_key,
+        target_object_key,
         state.get("file_md5", ""),
         proposal.model_dump(),
+        content_hash=content_hash,
+        write_mode=write_mode,
     )
 
     progress = _append_progress(
@@ -788,13 +1041,16 @@ def verify_node(state: IngestState) -> dict[str, Any]:
     task_id = state["task_id"]
     _update_task(task_id, status=task_store.STATUS_VERIFYING, current_node="verify")
 
-    # 注意：这里目前用 state["object_key"]；切片 2 同名 upsert 时实际写入的可能是旧路径，
-    # 应以 commit_result.object_key 为准（切片 2 会改）
+    # 切片 2：写入目标以 commit_result.object_key 为准（同名 upsert 时是旧路径），
+    # 没有时回退 state["object_key"]；同时把 content_hash 传进去做 pg_content_hash_match 检查
+    commit_result = state.get("commit_result") or {}
+    target_key = commit_result.get("object_key") or state["object_key"]     # 同时以此核对 content_hash
     verify_result = _verify_document(
-        state["object_key"],    # 切片2 upsert 时这里（state["object_key"],）可能是任务新算的路径，不是实际写入的旧路径
+        target_key,
         state["filename"],
         state.get("file_md5", ""),
-        state.get("commit_result") or {},
+        commit_result,
+        state.get("content_hash", ""),
     )
     ok = bool(verify_result.get("ok"))
     progress = _append_progress(

@@ -45,6 +45,7 @@ def build_ingest_graph(checkpointer=_DEFAULT_CHECKPOINTER) -> CompiledStateGraph
     # 为什么节点名重要：progress[i].node、agent_tasks.current_node 和字符串边都要用它
     graph.add_node("intake", nodes.intake_node)
     graph.add_node("analyze", nodes.analyze_node)
+    graph.add_node("dedup", nodes.dedup_node)       # 切 2：重复/同名/新文档判断，重复时 goto END
     graph.add_node("propose", nodes.propose_node)
     graph.add_node("hitl_1", nodes.hitl_1_node)     # 内部 interrupt 挂起，等人工确认 #1
     graph.add_node("apply", nodes.apply_node)
@@ -56,7 +57,8 @@ def build_ingest_graph(checkpointer=_DEFAULT_CHECKPOINTER) -> CompiledStateGraph
     # 固定边：START / END 是 LangGraph 的固定入口 / 出口常量
     graph.add_edge(START, "intake")     # 首次 invoke 从 intake 开始
     graph.add_edge("intake", "analyze") # intake 完固定去 analyze
-    graph.add_edge("analyze", "propose")
+    graph.add_edge("analyze", "dedup")  # 切 2：analyze 算完 content_hash 先去 dedup
+    # 注意：dedup 后面没有固定边，它返回 Command(goto="propose"/END) 自己选
     graph.add_edge("propose", "hitl_1")
     # 注意：hitl_1 后面没有固定边，它返回 Command(goto="apply"/"cleanup") 自己选
     graph.add_edge("apply", "hitl_2")   # hitl_1 选 ok 后进入 apply，随后固定去 hitl_2

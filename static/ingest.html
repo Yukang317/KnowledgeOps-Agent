@@ -96,6 +96,7 @@
     }
     .badge.waiting { background: #f7ecd9; color: var(--warn); border-color: rgba(163,91,28,.3); }
     .badge.failed { background: #fbe6e6; color: var(--danger); border-color: rgba(168,50,50,.3); }
+    .badge.skipped { background: #e8eef2; color: #4b5a64; border-color: rgba(75,90,100,.3); }
     .badge.muted { background: #ece9df; color: var(--muted); border-color: var(--line); }
     .progress { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
     .progress li {
@@ -140,6 +141,25 @@
     .task-list .id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
     .error-box { color: var(--danger); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
     .stage-note { font-family: var(--mono); font-size: 12px; color: var(--warn); margin-top: 8px; }
+    .edit-grid {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr);
+      gap: 8px 12px;
+      align-items: center;
+      font-size: 14px;
+    }
+    .edit-grid label { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .edit-grid input, .edit-grid select, .edit-grid textarea {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 6px 8px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fffdf7;
+      color: var(--ink);
+      width: 100%;
+    }
+    .edit-grid textarea { min-height: 64px; resize: vertical; }
   </style>
 </head>
 <body>
@@ -182,9 +202,49 @@
         </div>
         <div class="stage-note" id="stage-note"></div>
 
+        <div id="dedup-section" style="display:none; margin-top:18px">
+          <h2>去重结果 <span class="tag">dedup</span></h2>
+          <dl class="kv" id="dedup-kv"></dl>
+        </div>
+
         <div id="proposal-section" style="display:none; margin-top:18px">
           <h2>入库提案 <span class="tag">proposal</span></h2>
           <dl class="kv" id="proposal-kv"></dl>
+          <div id="proposal-edit" style="display:none; margin-top:14px">
+            <h2>编辑提案（仅 HITL#1） <span class="tag">proposal_patch</span></h2>
+            <div class="edit-grid">
+              <label for="edit-title">标题</label>
+              <input id="edit-title" maxlength="200" />
+              <label for="edit-category">分类</label>
+              <input id="edit-category" maxlength="100" />
+              <label for="edit-tags">标签（逗号分隔）</label>
+              <input id="edit-tags" />
+              <label for="edit-summary">摘要</label>
+              <textarea id="edit-summary" maxlength="1000"></textarea>
+              <label for="edit-should-ingest">是否建议入库</label>
+              <select id="edit-should-ingest">
+                <option value="true">是</option>
+                <option value="false">否</option>
+              </select>
+              <label for="edit-chunk-strategy">切分策略</label>
+              <select id="edit-chunk-strategy">
+                <option value="markdown">markdown</option>
+                <option value="text">text</option>
+              </select>
+              <label for="edit-parent-size">父块大小</label>
+              <input id="edit-parent-size" type="number" />
+              <label for="edit-parent-overlap">父块重叠</label>
+              <input id="edit-parent-overlap" type="number" />
+              <label for="edit-child-size">子块大小</label>
+              <input id="edit-child-size" type="number" />
+              <label for="edit-child-overlap">子块重叠</label>
+              <input id="edit-child-overlap" type="number" />
+            </div>
+          </div>
+          <div id="proposal-edited" style="display:none; margin-top:12px">
+            <p class="stage-note" id="proposal-edited-note"></p>
+            <pre class="json" id="proposal-original-json"></pre>
+          </div>
         </div>
 
         <div id="staging-section" style="display:none; margin-top:18px">
@@ -216,6 +276,8 @@
     // 前端只维护两个状态：当前选中的任务 id、当前 SSE 连接；业务状态全部从接口/SSE 读
     const $ = (id) => document.getElementById(id);
     let currentTaskId = null;
+    let currentTask = null;
+    let editFormTaskId = null;
     let eventSource = null;
 
     // 把任务状态映射成徽章颜色；waiting_confirm_1/2 表示正在等人工确认
@@ -226,6 +288,7 @@
       if (!status) return;
       if (status.startsWith("waiting_confirm")) badge.classList.add("waiting");
       else if (status === "failed") badge.classList.add("failed");
+      else if (status === "skipped") badge.classList.add("skipped");
       else if (["pending", "discarded"].includes(status)) badge.classList.add("muted");
     }
 
@@ -263,6 +326,7 @@
     function renderTask(task) {
       if (!task) return;
       currentTaskId = task.task_id;
+      currentTask = task;
       $("task-id-label").textContent = task.task_id;
       $("filename-label").textContent = `文件：${task.filename || "—"}`;
       setBadge(task.status);
@@ -270,10 +334,22 @@
       $("error-box").textContent = task.error || "";
 
       const payload = task.payload || {};
+      const dedup = payload.dedup;
       const proposal = payload.proposal;
       const staging = payload.staging;
       const verify = payload.verify_result;
       const progress = payload.progress || [];
+
+      $("dedup-section").style.display = dedup ? "block" : "none";
+      if (dedup) {
+        renderKv($("dedup-kv"), [
+          ["是否重复", dedup.matched ? "是（跳过入库）" : "否"],
+          ["命中文件", dedup.matched_filename],
+          ["写入模式", dedup.write_mode === "updated" ? "更新已有文档" : (dedup.write_mode === "new" ? "新建文档" : "")],
+          ["目标路径", dedup.target_object_key || dedup.matched_object_key],
+          ["content_hash", dedup.content_hash],
+        ]);
+      }
 
       $("proposal-section").style.display = proposal ? "block" : "none";
       if (proposal) {
@@ -291,9 +367,40 @@
         ]);
       }
 
+      // 仅 HITL#1 显示可编辑表单；同一任务只填一次，避免 SSE 重绘覆盖用户正在改的值
+      const editable = task.status === "waiting_confirm_1" && !!proposal;
+      $("proposal-edit").style.display = editable ? "block" : "none";
+      if (editable && editFormTaskId !== task.task_id) {
+        $("edit-title").value = proposal.title || "";
+        $("edit-category").value = proposal.category || "";
+        $("edit-tags").value = (proposal.tags || []).join(", ");
+        $("edit-summary").value = proposal.summary || "";
+        $("edit-should-ingest").value = proposal.should_ingest ? "true" : "false";
+        $("edit-chunk-strategy").value = proposal.chunk_strategy || "markdown";
+        $("edit-parent-size").value = proposal.parent_size;
+        $("edit-parent-overlap").value = proposal.parent_overlap;
+        $("edit-child-size").value = proposal.child_size;
+        $("edit-child-overlap").value = proposal.child_overlap;
+        editFormTaskId = task.task_id;
+      }
+      // 编辑留档：实际改动字段 + 模型原始提案
+      const editedFields = payload.proposal_edited_fields || [];
+      const originalProposal = payload.proposal_original;
+      const showEdited = editedFields.length > 0 || !!originalProposal;
+      $("proposal-edited").style.display = showEdited ? "block" : "none";
+      if (showEdited) {
+        $("proposal-edited-note").textContent =
+          `已人工编辑字段：${editedFields.length ? editedFields.join(", ") : "—"}`;
+        $("proposal-original-json").textContent = originalProposal
+          ? JSON.stringify(originalProposal, null, 2)
+          : "";
+      }
+
       $("staging-section").style.display = staging ? "block" : "none";
       if (staging) {
         renderKv($("staging-kv"), [
+          ["写入模式", staging.write_mode === "updated" ? "将更新已有文档" : "将新建文档"],
+          ["目标路径", staging.target_object_key],
           ["父块数", staging.parent_count],
           ["子块数", staging.child_count],
           ["切分策略", staging.chunk_strategy],
@@ -328,14 +435,19 @@
         task.status === "waiting_confirm_1"
           ? "第 1 次确认：确认后继续生成切分摘要；放弃则不写入任何数据。"
           : task.status === "waiting_confirm_2"
-            ? "第 2 次确认：确认后写入 MinIO / Milvus / PG；放弃则不写入任何数据。"
-            : "";
+            ? (staging && staging.write_mode === "updated"
+                ? `第 2 次确认：将更新已有文档 ${staging.target_object_key}；放弃则不写入任何数据。`
+                : `第 2 次确认：将新建文档 ${staging && staging.target_object_key ? staging.target_object_key : ""}；放弃则不写入任何数据。`)
+            : task.status === "skipped"
+              ? "内容重复，已跳过入库：未调用模型，未写入三存储。"
+              : "";
     }
 
     // 先 GET 一次拿首屏，再开 SSE 持续接收状态/进度变化；切换任务前先关旧连接
     async function loadTask(taskId) {
       if (!taskId) return;
       if (eventSource) { eventSource.close(); eventSource = null; }
+      if (currentTaskId !== taskId) editFormTaskId = null;
       currentTaskId = taskId;
       try {
         const resp = await fetch(`/api/ingest/tasks/${encodeURIComponent(taskId)}`);
@@ -358,7 +470,10 @@
               current_node: data.current_node,
               error: data.error,
               payload: {
+                dedup: data.dedup,
                 proposal: data.proposal,
+                proposal_original: data.proposal_original,
+                proposal_edited_fields: data.proposal_edited_fields,
                 staging: data.staging,
                 commit_result: data.commit_result,
                 verify_result: data.verify_result,
@@ -432,25 +547,62 @@
     $("confirm-ok").onclick = () => submitConfirm("ok");
     $("confirm-discard").onclick = () => submitConfirm("discard");
 
-    // 提交 ok/discard；接口只负责起后台恢复线程，后续结果仍通过 SSE 回来
+    // 把编辑表单和原提案对比，只把真正变化的字段放进 proposal_patch
+    function collectProposalPatch() {
+      const proposal = (currentTask && currentTask.payload && currentTask.payload.proposal) || {};
+      const tagsText = $("edit-tags").value;
+      const candidate = {
+        title: $("edit-title").value.trim(),
+        category: $("edit-category").value.trim(),
+        tags: tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+        summary: $("edit-summary").value.trim(),
+        should_ingest: $("edit-should-ingest").value === "true",
+        chunk_strategy: $("edit-chunk-strategy").value,
+        parent_size: Number($("edit-parent-size").value),
+        parent_overlap: Number($("edit-parent-overlap").value),
+        child_size: Number($("edit-child-size").value),
+        child_overlap: Number($("edit-child-overlap").value),
+      };
+      const patch = {};
+      for (const key of Object.keys(candidate)) {
+        if (!Number.isInteger(candidate[key]) && typeof candidate[key] === "number") {
+          throw new Error(`${key} 必须是整数`);
+        }
+        if (JSON.stringify(candidate[key]) !== JSON.stringify(proposal[key])) {
+          patch[key] = candidate[key];
+        }
+      }
+      return patch;
+    }
+
+    // 提交 ok/discard；HITL#1 的 ok 会带上 proposal_patch（只含改动字段）
     async function submitConfirm(decision) {
       if (!currentTaskId) return;
       $("confirm-ok").disabled = true;
       $("confirm-discard").disabled = true;
+      let errMsg = "";
       try {
+        const body = { decision };
+        if (decision === "ok" && currentTask && currentTask.status === "waiting_confirm_1") {
+          const patch = collectProposalPatch();
+          if (Object.keys(patch).length) body.proposal_patch = patch;
+        }
         const resp = await fetch(`/api/ingest/tasks/${encodeURIComponent(currentTaskId)}/confirm`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ decision }),
+          body: JSON.stringify(body),
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || `确认失败：${resp.status}`);
       } catch (err) {
-        $("error-box").textContent = String(err.message || err);
+        errMsg = String(err.message || err);
+        $("error-box").textContent = errMsg;
       } finally {
         $("confirm-ok").disabled = false;
         $("confirm-discard").disabled = false;
-        loadTask(currentTaskId);
+        loadTask(currentTaskId).then(() => {
+          if (errMsg) $("error-box").textContent = errMsg;
+        });
       }
     }
 

@@ -28,6 +28,7 @@ STATUS_VERIFYING = "verifying"             # verify 正在核对
 STATUS_SUCCEEDED = "succeeded"             # 终态：验证通过
 STATUS_DISCARDED = "discarded"             # 终态：人工放弃或 cleanup
 STATUS_FAILED = "failed"                   # 终态：任意节点失败
+STATUS_SKIPPED = "skipped"                 # 终态：切片 2 内容重复，跳过入库（不调 LLM、不进 HITL）
 
 _TASK_COLUMNS = (
     "task_id, job_id, agent, filename, object_key, file_md5, "
@@ -49,16 +50,16 @@ def ensure_agent_tasks_table() -> None:
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS agent_tasks (
-                    task_id      TEXT PRIMARY KEY,              # 任务主键 = thread_id = job_id 来源
-                    job_id       TEXT NOT NULL,                 # 日志上下文 id
-                    agent        TEXT NOT NULL DEFAULT 'ingest',# 哪个智能体（当前只有 ingest）
-                    filename     TEXT NOT NULL,                 # 原始文件名
-                    object_key   TEXT NOT NULL,                 # 最终入库路径
-                    file_md5     TEXT NOT NULL DEFAULT '',      # 原始字节 MD5
+                    task_id      TEXT PRIMARY KEY,              -- 任务主键 = thread_id = job_id 来源
+                    job_id       TEXT NOT NULL,                 -- 日志上下文 id
+                    agent        TEXT NOT NULL DEFAULT 'ingest',-- 哪个智能体（当前只有 ingest）
+                    filename     TEXT NOT NULL,                 -- 原始文件名
+                    object_key   TEXT NOT NULL,                 -- 最终入库路径
+                    file_md5     TEXT NOT NULL DEFAULT '',      -- 原始字节 MD5
                     status       TEXT NOT NULL DEFAULT 'pending',
-                    current_node TEXT,                          # 当前节点名，给页面看
+                    current_node TEXT,                          -- 当前节点名，给页面看
                     payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
-                    error        TEXT,                          # 失败原因
+                    error        TEXT,                          -- 失败原因
                     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )

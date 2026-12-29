@@ -146,6 +146,7 @@ class DocumentIndexer:
         file_data: bytes,
         filename: str,
         chunk_params: Optional[Dict[str, Any]] = None,
+        object_key: Optional[str] = None,       # 传了就用指定路径，不传保持按日期生成
     ) -> Dict[str, Any]:
         """完整文档摄入管线：解析 → 分块 → 向量化 → 双存储。
 
@@ -173,6 +174,8 @@ class DocumentIndexer:
             filename: 原始文件名（如 "学习笔记.md"）
             chunk_params: 可选切分参数（8.1 灌库提案 切片1 传入）；不传则用 Config 默认值
                 {chunk_strategy, parent_size, parent_overlap, child_size, child_overlap}
+            object_key: 可选写入目标路径（切片 2 同名 upsert 传旧文档路径，复用同一篇；
+                不传保持旧行为，按当天日期生成 documents/YYYY/MM/文件名）
 
         Returns:
             正常写入/更新时返回：
@@ -218,7 +221,8 @@ class DocumentIndexer:
 
         # 1.3 计算文件 MD5 和构建 object_key（minio对象路径）
         file_md5 = _compute_md5(file_data)
-        object_key = _build_object_key(filename)    # 此刻按日期生成路径，例如 documents/2026/12/笔记.md
+        # 切片 2：同名 upsert 传入旧文档 object_key 作为写入目标；不传保持旧行为按日期生成
+        object_key = object_key or _build_object_key(filename)    # 此刻 = 目标路径，例 "documents/2026/12/笔记.md"
 
         # 2. MD5 去重检查
         if self.vector_store.check_document_exists(object_key):     # 只认同一个 object_key
