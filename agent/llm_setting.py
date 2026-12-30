@@ -195,6 +195,7 @@ def invoke_llm(
             call_kwargs.setdefault(
                 "config",
                 {
+                    # 把这次调用上报到 Langfuse Cloud（异步）
                     "callbacks": [langfuse_handler],
                     "metadata": {
                         "session_id": session_id or "",

@@ -95,11 +95,10 @@ class FakeVectorStore:
         self.calls = []
         self.old_ids = {"parent_ids": [101], "child_ids": [201, 202]}
 
-    def check_document_exists(self, object_key):
-        return True
-
-    def get_indexed_doc_md5s(self):
-        return {_build_object_key("笔记.md"): self.existing_md5}
+    def get_indexed_doc_md5(self, object_key):
+        # #24 之后 indexer 只调这一个方法：返回该文档已索引版本的 MD5（未索引为 None）
+        # 测试里固定就是「笔记.md」这一篇，所以直接返回预置的 existing_md5 即可
+        return self.existing_md5
 
     def get_doc_row_ids(self, object_key):
         self.calls.append(("get_doc_row_ids", object_key))

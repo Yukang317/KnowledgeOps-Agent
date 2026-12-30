@@ -42,6 +42,9 @@ from agent.tools.base import ToolResult
 # 阶段 8.0a：LLM 成本记账表。导入 ensure_table 并改名，启动时和 db.init_db() 一起建表
 # 此刻效果：执行后 PG 里会有 llm_usage 表和 idx_llm_usage_created_at 索引
 from agent.llm_usage import ensure_table as ensure_llm_usage_table
+# 阶段 8.1 #19：成本面板数据源——budget_status 返回今日/本月花费与预算状态，
+# usage_summary 返回最近 N 天按天汇总；/api/usage 把它们包成一个 JSON 给 /monitor
+from agent.llm_usage import budget_status, usage_summary
 
 # 阶段 7.3：健康检查 + Trace 指标（供 /api/health、/api/metrics、/monitor 使用）
 from agent.health import get_health_status
@@ -558,10 +561,36 @@ def api_health():
 @app.get("/api/metrics")
 def api_metrics():
     """GET /api/metrics：从 logs/agent_trace.jsonl 聚合运行指标。
-    
+
     返回 overview（总次数、错误率、意图分布、最近运行）
     """
     return get_metrics_summary()
+
+
+@app.get("/api/usage")
+def api_usage(days: int = 7):
+    """GET /api/usage：LLM 成本预算状态 + 最近 N 天按天用量，供 /monitor 成本面板使用。
+
+    Args:
+        days: 往前统计多少天，默认 7；这里夹到 1–30，防止传入 0/负数/超大值。
+
+    Returns:
+        dict: budget_status() 的字段 + "daily" 按天汇总列表。
+        此刻值示例（days=7，今天花费 0.12 元、本月 3.4 元）：
+          {
+            "today_cost": 0.12, "daily_budget": 2.0, "daily_exceeded": False,
+            "month_cost": 3.4, "monthly_budget": 60.0, "monthly_exceeded": False,
+            "daily": [{"day": "2026-12-30", "calls": 5, "tokens": 8000, "cost": 0.12}]
+          }
+    """
+    # 夹范围：days 来自查询字符串，可能是 0 或 9999；
+    # 顺序先 max 下限 1，再 min 上限 30，保证 1 <= days <= 30（此刻值例：7 → 7）
+    days = min(max(int(days), 1), 30)
+    # **budget_status() 把预算状态字典展开到顶层，再并上 daily 明细
+    return {
+        **budget_status(),
+        "daily": usage_summary(days),
+    }
 
 # 监控仪表盘
 @app.get("/monitor", response_class=HTMLResponse)
@@ -1083,5 +1112,10 @@ if __name__ == "__main__":
     ensure_agent_tasks_table()
     print("[启动] 数据库已初始化（messages + documents + llm_usage + agent_tasks）")
     print("[启动] RAG 服务采用懒加载，首次 RAG 请求时初始化（连接 Milvus + 加载 BGE + 构建 BM25）")
-    # 启动 Web 服务：监听 0.0.0.0:1000；单 worker（日志轮转的「单 worker 假设」）就在这行保证
-    uvicorn.run(app, host="0.0.0.0", port=1000)
+    # 阶段 8.1 #19：端口从环境变量读（原来写死 1000）；没配就沿用 1000
+    # 此刻值例：.env 未配 APP_PORT → app_port=1000；APP_HOST 未配 → app_host="0.0.0.0"
+    app_host = os.getenv("APP_HOST", "0.0.0.0")
+    app_port = int(os.getenv("APP_PORT", "1000"))
+    # 启动 Web 服务；单 worker（日志轮转的「单 worker 假设」）就在这行保证，多 worker 需改日志方案
+    print(f"[启动] Web 服务监听 {app_host}:{app_port}（单 worker）")
+    uvicorn.run(app, host=app_host, port=app_port)

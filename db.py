@@ -10,24 +10,153 @@ db.py — 数据库抽象层（PostgreSQL）
     from db import init_db, load_messages, save_message, ...
 """
 
+import logging
+import threading
+
 import psycopg2
+import psycopg2.extensions
+import psycopg2.pool
 from rag.config import Config
+
+logger = logging.getLogger(__name__)
+
+# ── 连接池参数（阶段 8.1 #19）────────────────────────────────────
+# 池里最少保留 1 条连接、最多 10 条；单 worker + PG 默认 max_connections=100 足够
+# 此刻值：最少 1，最多 10
+_POOL_MIN_CONN = 1
+_POOL_MAX_CONN = 10
+
+# 进程内唯一的连接池对象；初始 None，第一次 _get_conn() 时才创建
+_conn_pool = None
+# 保护池的单次创建：FastAPI 同步路由跑在线程池里，多个线程可能同时首次调用
+_pool_lock = threading.Lock()
+
+
+def _connect_kwargs() -> dict:
+    """把 Config 里的 PG_* 整理成 psycopg2.connect / ThreadedConnectionPool 共用的参数。"""
+    # 此刻值例：{"host": "127.0.0.1", "port": "15433", "dbname": "personal_assistant",
+    #            "user": "postgres", "password": "postgres"}
+    return {
+        "host": Config.PG_HOST,
+        "port": Config.PG_PORT,
+        "dbname": Config.PG_DATABASE,
+        "user": Config.PG_USER,
+        "password": Config.PG_PASSWORD,
+    }
+
+
+def _get_pool():
+    """懒加载 psycopg2 连接池单例；建不起来（如 PG 没启动）返回 None。
+
+    用 ThreadedConnectionPool 而不是 psycopg2.pool.SimpleConnectionPool：
+    前者内部加了线程锁，多个线程同时 getconn/putconn 不会把连接分配乱。
+    注意这是 psycopg2 的池，和 agent/checkpointer.py 里 psycopg3 的
+    ConnectionPool 是两套，连接对象不能混用。
+    """
+    global _conn_pool
+    # 快路径：已经建好就直接返回，不用抢锁
+    if _conn_pool is not None:
+        return _conn_pool
+    # 同一时刻只让一个线程创建池
+    with _pool_lock:
+        # 等锁期间可能别的线程已经建好了，再查一次
+        if _conn_pool is not None:
+            return _conn_pool
+        try:
+            # min=1 max=10：池里最少保持 1 条连接，最多 10 条
+            _conn_pool = psycopg2.pool.ThreadedConnectionPool(
+                _POOL_MIN_CONN, _POOL_MAX_CONN, **_connect_kwargs()
+            )
+            # 连 PG ，建好 1 条物理连接放进池子
+            logger.info("PG 连接池已创建：min=%s max=%s", _POOL_MIN_CONN, _POOL_MAX_CONN)
+        except Exception as exc:
+            # 建池失败不在这里抛：交给调用方退回直连，保持原来「连库时报错」的行为
+            logger.warning("PG 连接池创建失败，后续走直连: %s", exc)
+            _conn_pool = None
+    return _conn_pool
+
+
+class _PooledConnection:
+    """池化连接的包装对象：把 conn.close() 改成「归还给连接池」。
+    ========调用方 finally: conn.close() 实际调用的是这个包装的 close()========
+
+    为什么包一层：db.py 以及 task_store、llm_usage、脚本里 20 多处都是
+    `conn = _get_conn() ... finally: conn.close()`。直接返回池里的裸连接时，
+    close() 会真的把物理连接关掉（下次复用就报错）。包一层后调用方一行不用改：
+      - cursor() / commit() / rollback() 等通过 __getattr__ 原样转给真连接
+      - close() 变成：有没提交的事务先回滚 → putconn 归还（坏连接丢弃）
+    """
+
+    def __init__(self, conn, pool):
+        # 此刻值例：conn=池里借出的 psycopg2 连接，pool=ThreadedConnectionPool 对象
+        self._conn = conn
+        self._pool = pool
+        # 防止调用方重复调用 close() 把同一条连接还两次（第一次归还后已经不在「已借出」表里）
+        self._returned = False
+
+    def __getattr__(self, name):
+        # 只有访问包装对象上没有的属性时，转给里面的真连接，例如 cur=conn.cursor() / conn.commit()
+        return getattr(self._conn, name)
+
+    def close(self):
+        """归还连接：先回滚未提交事务，再把连接放回池子。"""
+        # 已经归还就直接返回，防止还两次
+        if self._returned:
+            return
+
+        self._returned = True
+        conn = self._conn
+        pool = self._pool
+
+        # conn.closed：psycopg2 的连接是否已断；0=正常，非 0=已关闭/损坏
+        broken = bool(conn.closed)
+        try:
+            # 有些只读函数（如 list_sessions）执行完 SELECT 不 commit 就 close，
+            # 此时连接还在事务里（status == STATUS_IN_TRANSACTION，数值 2）；
+            # 必须先 rollback 再还给池，否则下一个借到的人会看到脏事务状态
+            if not broken and conn.status == psycopg2.extensions.STATUS_IN_TRANSACTION:
+                conn.rollback()
+        
+        except Exception as exc:
+            # 回滚都失败说明连接已经不可用，标记 broken，归还时直接关闭丢弃
+            logger.warning("连接回滚失败，丢弃该连接: %s", exc)
+            broken = True
+
+        try:
+            # putconn(conn, close=broken)：close=True 时池子会真正关掉这条坏连接，colse=False 放回池子
+            pool.putconn(conn, close=broken)
+        except Exception as exc:
+            # 池子本身异常（例如已被关闭）：兜底直接关闭物理连接，避免泄漏
+            logger.warning("归还连接池失败，直接关闭: %s", exc)
+            try:
+                conn.close()    # 池子本身坏了，兜底直接关物理连接
+            except Exception:
+                pass
 
 
 def _get_conn():
     """
     获取 PostgreSQL 连接。
 
-    每次调用创建新连接，用完即关（当前单用户场景足够）。
-    后续如果需要连接池，只需修改此函数即可。
+    优先从连接池借一条已经建立好的连接（省去每次 TCP 握手 + 认证约 10-30ms），
+    返回 _PooledConnection 包装：调用方照旧用 finally: conn.close()，
+    包装的 close() 会归还连接而不是真断开。
+    池建不起来或取连接失败时，退回每次新建直连（行为与旧版本一致）。
     """
-    return psycopg2.connect(
-        host=Config.PG_HOST,
-        port=Config.PG_PORT,
-        dbname=Config.PG_DATABASE,
-        user=Config.PG_USER,
-        password=Config.PG_PASSWORD,
-    )
+    pool = _get_pool()
+    if pool is None:
+        # 回退：每次新建一条直连
+        # 此刻效果：池创建失败（如 PG 没启动）→ 走原来的直连，连不上会正常抛异常
+        return psycopg2.connect(**_connect_kwargs())
+
+    try:
+        conn = pool.getconn()  # 从池里拿一条已建好的连接；此刻值例：psycopg2 connection 对象
+    except Exception as exc:
+        # 池被占满或已关闭时，即借不到就退回直连，不让调用方直接失败
+        logger.warning("从连接池取连接失败，退回直连: %s", exc)
+        return psycopg2.connect(**_connect_kwargs())
+    # 包一层再交给调用方
+    return _PooledConnection(conn, pool)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -91,8 +220,9 @@ def init_db():
                 ALTER TABLE documents
                 ADD COLUMN IF NOT EXISTS content_hash TEXT NOT NULL DEFAULT ''
             """)
-            # 切片 2 并发兜底：非空 content_hash 全局唯一；
-            # WHERE 让切片2之前的旧数据（全是空串 ''）不互相冲突，只约束真正算过哈希的新文档，即 content_hash 非空的行
+            # 切片 2 并发兜底：在 documents 表的 content_hash 列上建一个唯一索引（索引表不能有两行相同）；
+            # PG 部分索引条件（WHERE）：只有 “content_hash 不等于空字符串” 的行，才会被放进上面的索引表，故：
+            # 切片2之前的旧数据（全是空串 ''）不进索引表，content_hash 非空的新行则进入
             cur.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_content_hash_unique
                 ON documents (content_hash)
@@ -353,6 +483,39 @@ def save_document(
         conn.close()
 
 
+def update_document_chunk_counts(object_key: str, parent_count: int, child_count: int) -> int:
+    """把某篇文档台账上的父子块数改写为 Milvus 里的实际数量。
+
+    用途：rebuild_index.py 重建 / 对账脚本修完 Milvus 后回写 PG，
+    避免台账停留在旧切法记录的块数、与实际向量块数不一致。
+
+    Args:
+        object_key: MinIO 对象路径，例 "documents/2026/07/docs/阶段7技术方案.md"。
+        parent_count: 实际父块数，例 4。
+        child_count: 实际子块数，例 16。
+
+    Returns:
+        受影响行数：1 表示更新成功，0 表示 documents 里没有这个 object_key。
+    """
+    conn = _get_conn()
+    try:
+        with conn.cursor() as cur:
+            # %s 占位符由下方参数元组绑定；object_key 有 UNIQUE 约束，最多命中 1 行
+            cur.execute(
+                """
+                UPDATE documents
+                SET parent_count = %s, child_count = %s
+                WHERE object_key = %s
+                """,
+                (parent_count, child_count, object_key),
+            )
+            affected = cur.rowcount
+        conn.commit()
+        return affected
+    finally:
+        conn.close()
+
+
 def list_documents() -> list[dict]:
     """
     列出所有已索引文档，按创建时间倒序。
@@ -385,6 +548,7 @@ def get_latest_document_by_content_hash(content_hash: str) -> dict | None:
     conn = _get_conn()
     try:
         with conn.cursor() as cur:
+            # AND content_hash <> '' 保证即使历史行有空串，也不会被当作「找到重复内容」
             cur.execute(
                 f"""
                 SELECT {_DOCUMENT_COLUMNS}

@@ -724,28 +724,42 @@ class MilvusVectorStore:
         )
         return len(results) > 0
 
-    def get_indexed_doc_md5s(self) -> Dict[str, str]:
-        """获取所有已索引文档的 MD5 映射。
+    def get_indexed_doc_md5(self, doc_path_name: str) -> str | None:
+        """按 object_key 查该文档已索引版本的 MD5（#24：由全量拉取改为单条查询）。
 
-        通过 query_all() 分批读取全量父块行，不受单次 query 的 limit 截断限制。
+        旧实现 get_indexed_doc_md5s() 每次都要把 parent_chunks 全量读出来拼字典；
+        灌库时只关心当前这一篇文档，带过滤条件查一条即可，耗时与文档数量无关。
+
+        Args:
+            doc_path_name: MinIO object_key（如 "documents/2026/12/笔记.md"）。
 
         Returns:
-            {doc_path_name: doc_md5} — 用于增量索引时对比 MD5 是否变化
+            该文档父块上的 doc_md5；文档未索引时返回 None。
 
         Raises:
-            ConnectionError: Milvus 不可达
+            ValueError: doc_path_name 为空或空白（与 get_doc_row_ids 保持一致）。
+            ConnectionError: Milvus 不可达（底层 query 抛出的异常向上透传）。
         """
-        # TODO(human): 1. 从 parent_collection query 所有记录：
-        #    output_fields=["doc_path_name", "doc_md5"]
-        #    注意 limit 可能受限，数据量大时需要分页或增大 limit
-        # 2. 组装成 {row["doc_path_name"]: row["doc_md5"]} 字典
-        # 3. 返回字典
-        # 用 query_all 分批取全量（一个文档有多个父块，limit=1000 行会漏掉后续文档）
-        results = self.query_all(
+        if not doc_path_name or not doc_path_name.strip():
+            raise ValueError("doc_path_name 为空或空白")
+
+        # json.dumps 给字符串加双引号并转义内部引号，生成合法的 Milvus 过滤表达式
+        # 此刻值例：doc_path_name="documents/2026/12/笔记.md"
+        #          → filter='doc_path_name == "documents/2026/12/笔记.md"'
+        filter_expr = f"doc_path_name == {json.dumps(doc_path_name)}"
+        # limit=1：同一文档所有父块的 doc_md5 相同，取任意一条即可
+        results = self.client.query(
             collection_name=Config.MILVUS_PARENT_COLLECTION,
-            output_fields=["doc_path_name", "doc_md5"],
+            filter=filter_expr,
+            output_fields=["doc_md5"],
+            limit=1,
         )
-        return {row["doc_path_name"]: row["doc_md5"] for row in results}
+        # 此刻值例：未索引 → []；已索引 → [{"doc_md5": "abc123..."}]
+        if not results:
+            return None
+        first = results[0]
+        # 兼容 dict（MilvusClient 默认返回）和对象两种行结构
+        return first.get("doc_md5") if isinstance(first, dict) else getattr(first, "doc_md5", None)
 
     # ═══════════════════════════════════════════════════════════════
     # 生命周期管理（参考 mildoc 的 flush/load/release 模式）

@@ -408,7 +408,7 @@ class DedupGraphTest(unittest.TestCase):
             self.assertEqual(payload["dedup"]["write_mode"], "new")
             self.assertEqual(
                 [p["node"] for p in payload["progress"]],
-                ["intake", "analyze", "dedup", "propose"],
+                ["intake", "analyze", "dedup", "survey", "propose"],
             )
             self.assertEqual(slot.tasks["t1"]["status"], "waiting_confirm_1")
         finally:
@@ -694,9 +694,10 @@ class IndexerTargetKeyTest(unittest.TestCase):
         captured = {}
 
         class FakeVector:
-            def check_document_exists(self, key):
+            def get_indexed_doc_md5(self, key):
+                # #24 之后 indexer 用单条查询同时判断存在与旧 MD5；这里记录 key 并返回 None（新文档）
                 captured["checked_key"] = key
-                return False
+                return None
 
             def insert_parent_child(self, parents, children):
                 captured["insert_path"] = parents[0]["doc_path_name"]

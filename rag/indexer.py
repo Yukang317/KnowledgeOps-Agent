@@ -224,11 +224,11 @@ class DocumentIndexer:
         # 切片 2：同名 upsert 传入旧文档 object_key 作为写入目标；不传保持旧行为按日期生成
         object_key = object_key or _build_object_key(filename)    # 此刻 = 目标路径，例 "documents/2026/12/笔记.md"
 
-        # 2. MD5 去重检查
-        if self.vector_store.check_document_exists(object_key):     # 只认同一个 object_key
-            # 取出所有已索引文档的 {doc_path_name: doc_md5} 字典；例 {"documents/2026/12/笔记.md": "v1的md5"}
-            existing_md5s = self.vector_store.get_indexed_doc_md5s()
-            if existing_md5s.get(object_key) == file_md5:           # 根据md5判断内容是否还是同一版
+        # 2. MD5 去重检查（#24：原来要「查存在 + 全量拉所有文档 md5」两次查询，合并成一次单条查询）
+        # 此刻值例：新文档 → existing_md5=None；同名同内容 → existing_md5="v1的md5"
+        existing_md5 = self.vector_store.get_indexed_doc_md5(object_key)
+        if existing_md5 is not None:                       # 非 None 表示 Milvus 里已有该 object_key
+            if existing_md5 == file_md5:                   # 根据 md5 判断内容是否仍是同一版
                 return {"status": "skipped", "object_key": object_key, "message": "文件已存在，跳过索引"}
             else:
                 # 内容变了：先记下“这是更新”，旧数据原封不动

@@ -258,6 +258,63 @@ def check_embedding() -> dict[str, Any]:
 
 
 
+def check_llm_budget() -> dict[str, Any]:
+    """检查 LLM 成本是否超预算：日 2 元为硬上限，月 60 元为告警阈值。
+
+    做法：调 agent.llm_usage.budget_status() 实时查 llm_usage 表，
+    只要今日花费 >= 2 元或本月花费 >= 60 元，就返回 ok=False，
+    让 /api/health 的 status 变成 degraded、/monitor 标红。
+
+    Returns:
+        dict: 标准 health 结果，额外带 today_cost / month_cost 两个具体数值。
+        此刻成功例：
+            {"ok": True, "latency_ms": 3,
+             "message": "今日 0.12/2.0 元，本月 3.4/60.0 元",
+             "today_cost": 0.12, "month_cost": 3.4}
+        此刻超限例（本月 61.5 元）：
+            {"ok": False, "latency_ms": 3,
+             "message": "今日 1.20/2.0 元，本月 61.5/60.0 元（月告警阈值已超）",
+             "today_cost": 1.2, "month_cost": 61.5}
+    """
+    t0 = time.monotonic()  # 秒表起点，用来最后算 latency_ms
+    try:
+        # 函数内 import：health.py 顶层不加载 db.py，避免导入健康检查时连带连库依赖；
+        # 测试里 patch("agent.llm_usage.budget_status") 也能命中这里
+        from agent.llm_usage import budget_status
+
+        # 此刻值例：{"today_cost": 0.12, "daily_budget": 2.0, "daily_exceeded": False,
+        #            "month_cost": 3.4, "monthly_budget": 60.0, "monthly_exceeded": False}
+        status = budget_status()
+        today = float(status.get("today_cost", 0) or 0)        # 此刻值例：0.12
+        month = float(status.get("month_cost", 0) or 0)        # 此刻值例：3.4
+        daily_budget = float(status.get("daily_budget", 0) or 0)    # 此刻值：2.0
+        monthly_budget = float(status.get("monthly_budget", 0) or 0)  # 此刻值：60.0
+        daily_exceeded = bool(status.get("daily_exceeded"))    # 此刻值例：False
+        monthly_exceeded = bool(status.get("monthly_exceeded"))  # 此刻值例：False
+
+        # 任一超限都算不健康：日超限意味着 LLM 调用已被熔断，月超限意味着预算告警
+        ok = not (daily_exceeded or monthly_exceeded)          # 此刻值例：True
+
+        # 拼人看的消息：把今日/本月花费和对应预算都写出来，方便一眼看出离上限多远
+        msg = f"今日 {today:.2f}/{daily_budget:.2f} 元，本月 {month:.2f}/{monthly_budget:.2f} 元"
+        if daily_exceeded:    # 此刻值例：False；为 True 时追加说明
+            msg += "（日预算已熔断）"
+        if monthly_exceeded:  # 此刻值例：False；为 True 时追加说明
+            msg += "（月告警阈值已超）"
+
+        # _result 额外透出两个金额字段，/monitor 和其他调用方可直接读具体值
+        return _result(
+            ok,                      # 此刻值例：True → 健康检查绿点；False → 红点，整体 degraded
+            _elapsed_ms(t0),         # 此刻值例：3（毫秒）
+            msg,                     # 此刻值例："今日 0.12/2.00 元，本月 3.40/60.00 元"
+            today_cost=today,        # 此刻值例：0.12
+            month_cost=month,        # 此刻值例：3.4
+        )
+    except Exception as e:
+        # 兜底：查库或组装出错只返回 ok=False，不能让 /api/health 变 500
+        return _result(False, _elapsed_ms(t0), str(e))
+
+
 def check_checkpointer() -> dict[str, Any]:
     """检查点存储探活：把 checkpointer_health() 包装成 health.py 标准结果格式。
 
@@ -340,6 +397,9 @@ CHECKS = {
     # 阶段 8.0a 遗留（12/24 补）：检查点持久化存储（PostgresSaver 三张表）的连通性
     # 此刻值：函数对象；由 get_health_status() 丢进线程池后才真正执行
     "checkpointer": check_checkpointer,
+    # 阶段 8.1 #19：LLM 成本预算（日 2 元熔断 / 月 60 元告警），超限时整体 degraded
+    # 此刻值：函数对象 check_llm_budget
+    "llm_budget": check_llm_budget,
 }
 
 

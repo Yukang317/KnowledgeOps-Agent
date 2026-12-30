@@ -41,7 +41,7 @@ import logging
 from dataclasses import dataclass          # dataclass 装饰器：自动生成 __init__ / __repr__ 等
 from typing import Any
 
-from db import _get_conn  # 复用的 psycopg2 连接函数（每次新建一条连接，用完即关）
+from db import _get_conn  # 复用的 psycopg2 连接函数（#19 起从连接池借/还，池不可用时退回直连）
 
 logger = logging.getLogger(__name__)  # 模块级 logger，记账失败 / 查询失败时打 WARNING
 
@@ -56,10 +56,16 @@ PRICE_INPUT_HIT: float = 0.2
 # 输出 token 价：此刻值 8.0 元 / 100 万 token
 PRICE_OUTPUT: float = 8.0
 
-# 每日预算上限（元）。阶段 8.0c 的验收标准是「月成本告警阈值 5 元」，
-# 按 30 天摊到每天约 0.17 元，这里留一点余量
-# 此刻值：0.5 元（今天累计花费 >= 0.5 就触发熔断）
-DAILY_BUDGET_YUAN: float = 0.5
+# 每日预算上限（元）：既告警又熔断（硬上限）。
+# 为什么熔断放在「日」而不是「月」：要防的是 prompt 写错导致死循环在几十分钟内烧光额度，
+# 日上限把单日最大损失卡在 2 元，第二天自动恢复。
+# 此刻值：2.0 元（今天累计花费 >= 2.0 就记录 ERROR 并抛出 BudgetExceededError）
+DAILY_BUDGET_YUAN: float = 2.0
+
+# 每月预算告警阈值（元）：只告警、不拦截调用（日上限已在兜底）。
+# 数值与日预算对齐：2.0 元/天 × 30 天 = 60 元。
+# 此刻值：60.0 元（本月累计花费 >= 60.0 时写 WARNING 日志，/monitor 与健康检查标红）
+MONTHLY_BUDGET_YUAN: float = 60.0
 
 
 class BudgetExceededError(RuntimeError):
@@ -307,8 +313,72 @@ def today_cost() -> float:
         return 0.0  # 此刻返回值：0.0（上层 check_daily_budget 看到 0.0 会放行）
 
 
-def check_daily_budget(budget: float = DAILY_BUDGET_YUAN) -> None:
-    """调用 LLM 前的熔断检查，超预算直接抛异常。
+def month_cost() -> float:
+    """查询本月累计花费（元）。
+
+    SQL 用 `created_at >= date_trunc('month', CURRENT_DATE)`：
+    date_trunc 只作用在右侧 CURRENT_DATE 常量上，左侧 created_at 保持裸列，
+    因此创建在 created_at 上的索引仍能使用。
+
+    Returns:
+        float: 本月 1 日至今累计金额；表为空或查询失败时返回 0.0。
+    """
+    try:
+        conn = _get_conn()  # 新建/借出 psycopg2 连接；连不上会抛异常，被外层 except 接住
+        try:
+            with conn.cursor() as cur:
+                # date_trunc('month', CURRENT_DATE)：把今天截断到本月 1 日 00:00:00
+                # 此刻 SQL 效果（今天 2026-12-30）：统计 created_at >= 2026-12-01 00:00:00 的全部花费
+                # COALESCE 兜底：本月没有记录时 SUM 返回 NULL，转 float 会抛 TypeError
+                cur.execute(
+                    "SELECT COALESCE(SUM(cost_yuan), 0) FROM llm_usage "
+                    "WHERE created_at >= date_trunc('month', CURRENT_DATE)"
+                )
+                return float(cur.fetchone()[0])  # 此刻返回值例：0.0（本月还没调用）或 12.3456
+        finally:
+            conn.close()  # 查询结束（成功或异常）都关闭/归还连接
+    except Exception as exc:
+        # 与 today_cost 一致的取舍：统计库故障时按 0 处理，不让告警本身拖垮主流程
+        logger.warning("查询本月花费失败，按 0 处理: %s", exc)
+        return 0.0  # 此刻返回值：0.0
+
+
+def budget_status() -> dict[str, Any]:
+    """返回今日/本月成本与预算状态，供 /monitor 面板、健康检查和日志共用。
+
+    每次都实时查两次 PG（today_cost + month_cost）；在 PG 故障时两者都返回 0.0，
+    不会抛异常。
+
+    Returns:
+        dict: 此刻返回值示例（正常情况）：
+            {
+              "today_cost": 0.12,          # 今日已花 0.12 元
+              "daily_budget": 2.0,         # 日预算 2.0 元
+              "daily_exceeded": False,     # 今日未超限
+              "month_cost": 3.4,           # 本月已花 3.4 元
+              "monthly_budget": 60.0,      # 月告警阈值 60.0 元
+              "monthly_exceeded": False,   # 本月未超限
+            }
+    """
+    # 此刻值例：today_cost()=0.12、month_cost()=3.4
+    today = today_cost()
+    month = month_cost()
+    # 返回扁平 dict：前端直接 JSON 序列化，不需要再嵌套解析
+    return {
+        "today_cost": today,                             # 此刻值例：0.12
+        "daily_budget": DAILY_BUDGET_YUAN,               # 此刻值：2.0
+        "daily_exceeded": today >= DAILY_BUDGET_YUAN,    # 此刻值例：0.12 >= 2.0 → False
+        "month_cost": month,                             # 此刻值例：3.4
+        "monthly_budget": MONTHLY_BUDGET_YUAN,           # 此刻值：60.0
+        "monthly_exceeded": month >= MONTHLY_BUDGET_YUAN,  # 此刻值例：3.4 >= 60.0 → False
+    }
+
+
+def check_daily_budget(
+    budget: float = DAILY_BUDGET_YUAN,
+    monthly_budget: float = MONTHLY_BUDGET_YUAN,
+) -> None:
+    """调用 LLM 前的熔断检查：日超限抛异常，月超限只告警。
 
     「查询失败时放行」是刻意的设计选择：如果 PG 挂了导致查不到今日花费，
     应该让对话继续跑（today_cost 返回 0.0 自然就放行了），而不是因为
@@ -316,18 +386,19 @@ def check_daily_budget(budget: float = DAILY_BUDGET_YUAN) -> None:
     这个风险比「助理完全不可用」小得多。
 
     Args:
-        budget: 日预算上限（元），默认 DAILY_BUDGET_YUAN（此刻值 0.5）。
+        budget: 日预算上限（元），默认 DAILY_BUDGET_YUAN（此刻值 2.0）。
+        monthly_budget: 月告警阈值（元），默认 MONTHLY_BUDGET_YUAN（此刻值 60.0）。
 
     Raises:
-        BudgetExceededError: 今日累计已达或超过预算时。
+        BudgetExceededError: 今日累计已达或超过日预算时。
     """
     # today_cost() 查 PG 里今天所有记录的 cost_yuan 之和。
     # 它内部吞异常：PG 挂了会返回 0.0，所以这里自然就放行（刻意取舍）
-    # 此刻值示例：今天已花 0.523 元 → spent=0.523
+    # 此刻值示例：今天已花 2.123 元 → spent=2.123
     spent = today_cost()
 
-    # 达到或超过预算就拒绝：默认 budget=DAILY_BUDGET_YUAN=0.5 元
-    # 此刻值比较：0.523 >= 0.5 → True（触发熔断）
+    # 达到或超过日预算就拒绝：默认 budget=DAILY_BUDGET_YUAN=2.0 元
+    # 此刻值比较：2.123 >= 2.0 → True（触发熔断）
     if spent >= budget:
         # 先记 ERROR 日志，运维在日志里能看到熔断是什么时候触发的
         # %.4f / %.2f 是格式化占位：保留 4 位 / 2 位小数
@@ -339,6 +410,16 @@ def check_daily_budget(budget: float = DAILY_BUDGET_YUAN) -> None:
         # 它不在 llm_setting._is_retryable 白名单里 → 不会被自动重试，只抛一次
         raise BudgetExceededError(
             f"今日 AI 调用额度已用完（{spent:.4f}/{budget:.2f} 元），请明天再试"
+        )
+
+    # 日预算没超，再查本月累计：月超限只写 WARNING 告警，不阻断本次调用。
+    # 此刻值示例：本月已花 60.5 元 → 60.5 >= 60.0 → 记录一条 WARNING 后继续调用
+    monthly_spent = month_cost()
+    if monthly_spent >= monthly_budget:
+        logger.warning(
+            "本月 LLM 花费 %.4f 元已达告警阈值 %.2f 元（仅告警，不熔断）",
+            monthly_spent,
+            monthly_budget,
         )
 
 

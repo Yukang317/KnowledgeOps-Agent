@@ -45,7 +45,7 @@ def test_checks_registration():
     print("\n[1] CHECKS 注册")
     check("CHECKS 含 checkpointer 键", "checkpointer" in CHECKS, True)
     check("CHECKS['checkpointer'] 就是 check_checkpointer", CHECKS["checkpointer"] is check_checkpointer, True)
-    check("CHECKS 共 6 项", len(CHECKS), 6)
+    check("CHECKS 共 7 项（含 #19 llm_budget）", len(CHECKS), 7)
 
 
 def test_check_checkpointer_success():
@@ -80,8 +80,8 @@ def test_check_checkpointer_exception():
 
 
 def _all_ok_checks() -> dict:
-    """6 个假检查函数，全部返回 ok=True；此刻值：每个调用返回 {"ok": True, ...}。"""
-    names = ["postgresql", "milvus", "minio", "llm", "embedding", "checkpointer"]
+    """7 个假检查函数，全部返回 ok=True；此刻值：每个调用返回 {"ok": True, ...}。"""
+    names = ["postgresql", "milvus", "minio", "llm", "embedding", "checkpointer", "llm_budget"]
     return {n: (lambda _n=n: {"ok": True, "latency_ms": 1, "message": f"{_n} ok"}) for n in names}
 
 
@@ -90,7 +90,7 @@ def test_get_health_status_all_ok():
     with patch.dict(health.CHECKS, _all_ok_checks(), clear=True):
         res = get_health_status()
     check("status=ok", res["status"], "ok")
-    check("checks 有 6 项", len(res["checks"]), 6)
+    check("checks 有 7 项", len(res["checks"]), 7)
     check("含 checkpointer 项", "checkpointer" in res["checks"], True)
 
 
