@@ -28,3 +28,8 @@ docs/CLAUDE备份.md
 
 # LangGraph 本地 dev server 状态
 .langgraph_api/
+
+# 个人隐私内容 — 仅存本地，绝不提交或推送
+docs/diary/
+docs/讨论过程/
+memory/MEMORY.md
