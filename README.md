@@ -1,35 +1,27 @@
-# 个人 AI 助理（Personal Assistant）
+# KnowledgeOps-Agent
 
-> 从零手写的个人知识库 Agent：上传文档 → 混合检索（BM25 + 向量）→ 意图路由与多步任务编排 → 带引用溯源的流式回答。
+> 知识库智能体与文档治理平台：文档上传 → 智能灌库（人工确认 HITL）→ 混合检索（BM25 + 向量）→ 意图路由与多步任务编排 → 带引用的回答，附带监控、成本熔断与灾备重建。
 
-**项目定位**：把散落在文件夹里的个人学习笔记（72 篇开发日志、十余份技术方案）变成可检索、可追问、可多步编排的知识库。现成聊天工具要么不给出处（不敢信），要么只能做单轮检索（回答不了「整理本项目的 RAG 架构并给出学习顺序」这类需要规划的问题）。
+**项目定位**：把散落在文件夹里的个人学习笔记和技术方案变成可检索、可追问、可多步编排的知识库。现成聊天工具要么不给引用出处，要么只能单轮检索（回答不了「整理本项目的 RAG 架构并给出学习顺序」这类需要规划的问题）。
 
-**我的角色**：独立完成架构设计、编码、基础设施部署（阿里云 ECS / Docker Compose）、测试与 RAGAS 评估，并持续做代码审查与缺陷修复。
+**我的角色**：独立完成架构设计、编码、基础设施部署（阿里云 ECS / Docker Compose）、评测、缺陷审查与修复。
 
-**关键规模**
-
-| 指标 | 数值 |
-|------|------|
-| Python 业务代码（`agent/` + `rag/`） | 10,076 行（51 个文件） |
-| Web 层 / 数据层 | `app.py` 835 行 · `db.py` 365 行 |
-| 前端（原生 HTML/CSS/JS 单文件） | `static/index.html` 2,105 行 · `monitor.html` 333 行 |
-| 离线单元测试 / Mock 用例 | 96 条，全部通过 |
-| RAGAS 评估基线 | faithfulness 0.81（4 条自动生成样本） |
-| 运行记录（`logs/agent_trace.jsonl`） | 35 个 trace、145 条结构化事件 |
-| 开发文档 | 72 篇开发日志 + 各阶段技术方案 + 2 份代码审查报告 |
-
-**页面入口**：聊天页 `/` · 监控页 `/monitor` · 健康检查 `/api/health` · 运行指标 `/api/metrics`
+**页面入口**：聊天页 `/` · 灌库任务页 `/ingest` · 监控页 `/monitor` · 健康检查 `/api/health` · 运行指标 `/api/metrics` · 成本 `/api/usage`
 
 ---
 
-## 核心亮点
+## 核心能力
 
-- **混合检索 + 父子分块**：BM25 关键词检索与 BGE 向量语义检索并行，RRF（k=60）做文档级融合；子块（512 字）负责精准召回，命中后回溯父块（2048 字）喂给 LLM，兼顾召回精度与上下文完整度。
-- **LangGraph 多分支 Agent**：意图路由五分类（`general_chat` / `use_tool` / `inspire` / `task` / `unclear`），覆盖单工具循环调用、Plan-and-Execute 任务规划（规划 → 执行 ⇄ 重规划 → 汇总）、灵感发散-收敛四种执行路径。
-- **文件式长期记忆**：`memory/MEMORY.md` 四段式用户画像，对话结束自动抽取结构化补丁（JSON patch）合并写回，带近似去重、线程锁、原子写与超长 LLM 摘要。
-- **确定性安全边界 BOUND**：不信任 LLM 生成的工具调用，工具执行前用纯代码做 `NEVER_DO` / `DANGER_ZONES` 检查；路径判定区分「自然语言形态匹配」与「真实路径 realpath 精确判定」。
-- **可观测性**：本地 JSONL 结构化追踪（20MB 轮转）+ LangSmith 可选接入 + 运行指标聚合 + 五项依赖并发健康检查（8s 总 deadline）+ `/monitor` 仪表盘。
-- **认真的缺陷治理**：逐文件代码审查产出 P0/P1 缺陷清单并逐条修复，配 mock 单测与回归测试（如父块回溯失效、BM25 全量索引被 `limit=2000` 静默截断、同名文档更新撞 UNIQUE 约束、事件循环被同步重活阻塞）。
+- **智能灌库 Agent（阶段 8.1 核心）**：`intake → analyze → dedup → survey → propose → HITL#1 → apply → HITL#2 → commit → verify` 固定工作流；LangGraph 检查点持久化（PostgresSaver），HITL 跨进程重启可续跑；`agent_tasks` 任务表 + SSE 实时进度。
+- **长文档提案 survey 节点**：短/中文档（≤12000 字符）全文直给 propose；长文档按 3000 字分块做 Map 摘要（最多 20 块、均匀抽样）→ 纯代码拼全文导读（≤12000 字符）；图片型/扫描 PDF 判为 `no_text` 并建议 OCR。
+- **内容去重 + 同名 upsert**：`file_md5` 管同一路径内容版本，`content_hash`（解析后纯文本 SHA-256）管跨文件名重复；重复内容 `skipped`、同名不同内容更新原文档、新文档新增；PG 部分唯一索引做并发兜底。
+- **混合检索 + 父子分块**：BM25（jieba）与 BGE 向量并行，RRF 融合；子块（512 字）召回，命中后回溯父块（2048 字）给 LLM。
+- **多分支 LangGraph Agent**：意图五分类（`general_chat` / `use_tool` / `inspire` / `task` / `unclear`），覆盖工具循环、Plan-and-Execute（规划→执行⇄重规划→汇总）、灵感发散-收敛。
+- **长期记忆**：`memory/MEMORY.md` 用户画像，对话结束由 LLM 输出 JSON patch，代码层合并去重 + 原子写盘。
+- **成本与预算**：每次 LLM 调用记账到 PG `llm_usage`；日预算 2 元（告警 + 熔断）、月告警阈值 60 元（`/monitor` 红色提示 + `/api/health` 的 `llm_budget` 检查项）；价格区分 DeepSeek 缓存命中/未命中/输出三档。
+- **可观测**：结构化 JSON 日志（logs/app.log 按天轮转）+ request_id/job_id 关联 + Langfuse Cloud 可选接入 + trace 聚合 + 七项依赖健康检查（PG / Milvus / MinIO / LLM / Embedding / Checkpointer / LLM 预算）。
+- **数据安全**：PG + MinIO 定时备份上传 OSS；`rebuild_index.py` 从 MinIO 原文 + PG 台账重建 Milvus；`reconcile_ledger.py` 对账 PG 台账与 Milvus 实际块数。
+- **工程质量**：离线 mock 单测 + 灌库真实评测集（10 文件，人工评分 + token/成本对比）+ 两轮真实灾备演练。
 
 ---
 
@@ -38,123 +30,90 @@
 ```mermaid
 flowchart TB
     subgraph CLIENT["浏览器"]
-        UI["static/index.html<br/>聊天 + 知识库 + 模式徽章"]
-        MON["static/monitor.html<br/>trace 与 planning 指标"]
+        UI["static/index.html<br/>聊天 + 知识库"]
+        ING["static/ingest.html<br/>上传 / 任务进度 / 两次 HITL"]
+        MON["static/monitor.html<br/>健康 / trace / 成本"]
     end
 
     subgraph API["FastAPI :1000 — app.py"]
-        CHAT["POST /chat<br/>直调 LLM 或 RAG，SSE"]
-        GRAPH["POST /chat/graph<br/>Agent 编排，SSE"]
-        DOCS["/api/documents/*<br/>上传 / 列表 / 删除"]
-        OBS["/api/health · /api/metrics · /monitor"]
+        CHAT["POST /chat · /chat/graph"]
+        DOCS["/api/documents/*"]
+        TASK["/api/ingest/tasks/* + SSE"]
+        OBS["/api/health · /api/metrics · /api/usage · /monitor"]
     end
 
     subgraph AGENT["LangGraph Agent — agent/"]
-        LC["load_context<br/>PG 历史 + MEMORY.md"]
-        IR["intent_route<br/>五分类 + JSON 容错"]
-        TE["tool_execute<br/>BOUND 安检 + 预算循环"]
+        IR["intent_route"]
+        TE["tool_execute（BOUND 安检 + 预算循环）"]
         TP["task_planner → step_executor ⇄ replan → aggregate"]
         INS["inspire_diverge → inspire_converge"]
-        RS["result_synthesis"]
-        MU["memory_update<br/>增量 patch + 超限摘要"]
+        RS["result_synthesis → memory_update"]
+        SUBS["ingest 子图<br/>intake→analyze→dedup→survey→propose<br/>→HITL#1→apply→HITL#2→commit→verify"]
     end
 
-    subgraph RAGP["RAG 检索管线 — rag/"]
+    subgraph RAGP["RAG — rag/"]
         PIPE["BM25 + 向量 → RRF 融合 → 可选重排 → 父块回溯"]
+        IDX["indexer + 4 种解析器 + 父子分块"]
     end
 
     subgraph STORE["三存储"]
-        PG[("PostgreSQL :15433<br/>sessions / messages / documents")]
+        PG[("PostgreSQL :15433<br/>sessions/messages/documents/agent_tasks/llm_usage")]
         MV[("Milvus :19530<br/>parent_chunks + child_chunks")]
-        MN[("MinIO :9000<br/>原始文件")]
-        ETCD[("etcd :2379<br/>Milvus 元数据协调")]
+        MN[("MinIO :9000<br/>原始文件 + staging")]
+        ETCD[("etcd :2379")]
     end
 
     subgraph EXT["外部服务"]
         LLMAPI["DeepSeek API"]
-        EMBAPI["SiliconFlow BGE-large-zh-v1.5"]
-        WEBAPI["Exa / Tavily 联网搜索"]
+        EMBAPI["SiliconFlow BGE"]
+        WEBAPI["Exa / Tavily"]
+        OSS["阿里云 OSS（备份）"]
+        LF["Langfuse Cloud（可选）"]
     end
 
     UI --> CHAT
-    UI --> GRAPH
-    UI --> DOCS
+    ING --> TASK
     MON --> OBS
-    GRAPH --> LC
-    LC --> IR
-    IR --> TE
-    IR --> TP
-    IR --> INS
-    IR --> RS
-    TE --> RS
-    RS --> MU
-    TP --> MU
-    INS --> MU
+    CHAT --> IR
+    IR --> TE --> RS
+    IR --> TP --> RS
+    IR --> INS --> RS
+    TASK --> SUBS
     TE --> PIPE
     TP --> PIPE
-    TE --> WEBAPI
+    TP --> WEBAPI
     CHAT --> PIPE
-    DOCS --> MN
-    DOCS --> MV
-    DOCS --> PG
+    DOCS --> IDX --> MN
+    IDX --> MV
+    IDX --> PG
     PIPE --> MV
     PIPE --> LLMAPI
-    PIPE --> EMBAPI
-    LC --> PG
-    MU --> PG
-    MU --> MEMFILE["memory/MEMORY.md"]
-    MV --> ETCD
-    MV --> MN
+    SUBS --> IDX
+    SUBS --> PG
+    SUBS --> MN
+    RS --> PG
     RS --> LLMAPI
+    AGENT --> LF
+    PG -.备份.-> OSS
+    MN -.备份.-> OSS
+    MV --> ETCD
 ```
 
-### Agent 主图
+### 灌库子图（阶段 8.1）
 
-```
+```text
 START
-  → load_context（PG 全量历史 + MEMORY.md 原样注入）
-  → intent_route（LLM 五分类）
-      ├─ general_chat → result_synthesis → memory_update → END
-      ├─ use_tool     → tool_execute（BOUND 安检 + 预算循环）→ result_synthesis → memory_update → END
-      ├─ inspire      → inspire_diverge → inspire_converge → memory_update → END
-      └─ task         → task_planner → task_step_executor ⇄ task_replan → task_aggregate → memory_update → END
+  → intake    校验 + staging 落 MinIO + 建 agent_tasks 任务
+  → analyze   下载原文→解析纯文本→content_hash→统计→4000 字预览
+  → dedup     content_hash 重复→skipped(END)；同名→updated；否则 new
+  → survey    ≤12000 字→全文；>12000→Map-Reduce 全文导读；无文字→no_text
+  → propose   一次 LLM 生成 Proposal（标题/分类/标签/摘要/是否入库/切分参数）
+  → hitl_1    ⏸ 人工确认（可逐字段编辑 proposal_patch，Pydantic 校验）
+  → apply     重新解析 + 按最终提案切分父子块（不写三存储）
+  → hitl_2    ⏸ 二次确认（只读，显示 new/updated 与目标 object_key）
+  → commit    写 MinIO + Milvus + PG + BM25 增量（先写新再删旧，失败补偿）
+  → verify    核对 PG 台账 / Milvus 计数 / content_hash / BM25，通过删 staging
 ```
-
-`unclear` 与所有路由解析异常都 fallback 到 `general_chat`，宁可自然对话也不强行分类。
-
-### RAG 检索管线
-
-```mermaid
-flowchart TB
-    Q["用户提问"]
-    BM["BM25 关键词检索<br/>jieba 分词，top_k=10"]
-    VS["向量检索<br/>BGE 1024 维，Milvus IVF_FLAT + IP"]
-    RRF["RRF 文档级融合<br/>score = Σ 1/(k + rank)，k=60"]
-    SW{"USE_RERANK"}
-    CE["bge-reranker-large 重排<br/>懒加载缓存 + 向量 top1 兜底保留"]
-    TOPN["取前 RERANK_TOP_N=5"]
-    EMPTY{"命中是否为空"}
-    HONEST["诚实降级：跳过 LLM<br/>直接说明知识库无相关内容"]
-    CTX["拼接上下文：优先父块 2048 字<br/>无父块降级用子块 512 字"]
-    GEN["DeepSeek SSE 生成<br/>先推 sources 再推 delta"]
-    CITE["前端引用卡片<br/>doc_name / doc_type / 两通道 rank 与 score"]
-
-    Q --> BM
-    Q --> VS
-    BM --> RRF
-    VS --> RRF
-    RRF --> SW
-    SW -->|"true"| CE
-    SW -->|"false 默认"| TOPN
-    CE --> EMPTY
-    TOPN --> EMPTY
-    EMPTY -->|"是"| HONEST
-    EMPTY -->|"否"| CTX
-    CTX --> GEN
-    GEN --> CITE
-```
-
-融合键是 `doc_id`（即 MinIO `object_key`）：BM25 用 `chunk_index`（数组位置）而向量用 `chunk_id`，两者无法直接对应，`doc_id` 是两个通道唯一共有的稳定标识。同一文档命中多个 chunk 时取最佳排名。
 
 ---
 
@@ -162,135 +121,17 @@ flowchart TB
 
 | 类别 | 技术选型 |
 |------|----------|
-| 后端 | Python 3.12 · FastAPI · Uvicorn · 依赖管理 uv |
-| Agent 编排 | LangGraph（StateGraph + 条件边）· LangChain Core · MemorySaver（待替换 PostgresSaver） |
-| LLM | DeepSeek API（OpenAI 兼容协议），`temperature=0.1`，单例 + tenacity 指数退避重试 + 30s 超时 + 安全降级 |
+| 后端 | Python 3.12 · FastAPI · Uvicorn · uv |
+| Agent 编排 | LangGraph（StateGraph / Command / interrupt HITL / PostgresSaver 检查点）· LangChain Core |
+| LLM | DeepSeek API（OpenAI 兼容），单例 + tenacity 重试 + 超时 + 降级 + 成本熔断 |
 | 向量检索 | Milvus Standalone 2.4.0 · 父子双 Collection · IVF_FLAT · 内积 IP |
-| 关键词检索 | BM25（jieba 中文分词 + rank-bm25） |
-| Embedding | BGE-large-zh-v1.5（1024 维）· SiliconFlow API / 本地双模式 |
-| 重排 | bge-reranker-large（CrossEncoder，默认关闭） |
-| 对象存储 | MinIO（S3 兼容） |
-| 关系数据库 | PostgreSQL 16（psycopg2） |
-| 文档解析 | PyMuPDF4LLM（PDF）· markitdown（DOCX）· 自定义 Markdown / Text 解析器 |
-| 评估 | RAGAS（faithfulness / context_recall / context_precision / answer_relevancy） |
-| 可观测 | 本地 JSONL Trace · 自研 metrics/health · LangSmith（可选）· 监控页 |
-| 前端 | 原生 HTML/CSS/JS · marked + DOMPurify（本地托管，不依赖 CDN） |
-| 部署 | Docker Compose（etcd + MinIO + Milvus + PostgreSQL） |
-
----
-
-## 关键工程决策与取舍
-
-| 决策 | 备选方案 | 为什么选它 | 代价 / 局限 |
-|------|----------|------------|-------------|
-| **父子分块**：父 2048/128 + 子 512/64，先按 Markdown 标题与段落语义切分 | 单一固定大小分块 | 子块做向量匹配精度高；命中后按 `parent_id` 回溯完整父块喂给 LLM，上下文不碎。固定大小分块易在句子中间切断 | 维护 `parent_chunks` / `child_chunks` 两个集合，存储与索引成本翻倍；父块缺失时只能降级用子块 |
-| **RRF 融合**（k=60）而非加权求和 | `α·BM25 + (1-α)·向量` 加权 | BM25 分数 0~几十、向量内积 0~1，尺度不可比；RRF 只看排名，无量纲、免调参，k=60 取自 SIGIR 2009 原论文 | 丢失分数强度信息（「断层第一」和「勉强第一」同权）；文档级融合会抹平同一文档不同 chunk 的差异 |
-| **Plan-and-Execute** 而非纯 ReAct | ReAct 单轮工具循环 | 原 `tool_execute` 只能围绕同一问题反复调同一工具，无法表达「先查知识库 → 再搜外网 → 汇总」的有序多步流程；规划与执行解耦后步骤可直接推送前端进度卡片，trace 能统计 planning 指标 | 每个 task 多一次 LLM 规划调用；计划一次性生成只能事后 `replan`；受 `max_plan_steps` 上限约束 |
-| **文件式长期记忆**：LLM 只输出 JSON patch，代码负责合并去重与原子写 | 每次让 LLM 重写整个记忆文件 | patch 模式体积小、可控、易测试；代码层做精确与近似去重（归一化 + 短语子集 + 字符 Jaccard），LLM 总结仅作为超长兜底 | 依赖 LLM 抽取质量；文件写入需线程锁保护（单进程假设） |
-| **读路径不裁剪历史**，预算主要用于工具结果 | 每轮对历史做小预算摘要 | 对齐 Claude Code / Codex 的做法：大窗口全量注入、低频 compact，避免每轮多一次 LLM 调用且损失上下文 | 极长会话需未来引入主动 compact；当前靠 30 条硬上限兜底 |
-| **deny-first 安全边界**（`agent/bound.py`） | 只靠 System Prompt 约束 | 工具名与参数由 LLM 生成，不可信；`check_bound()` 是纯确定性代码，执行前拦截禁止动作与危险路径；`check_path()` 对真实路径做 `realpath` 精确判定 | 当前工具仅有只读/联网搜索，NEVER_DO 属防御性预留；新增写/执行类工具必须同步登记 BOUND 分类 |
-| **Embedding 默认走 API** | 本地加载 BGE-large-zh-v1.5 | ECS 仅 3.5GB 内存，本地模型约 1.3GB 会与 Milvus 抢内存；SiliconFlow 提供同款 1024 维模型，`EMBEDDING_MODE` 切换零迁移成本 | 每次向量化多一跳网络往返，查询文本需出站 |
-| **三存储职责分离** | 合并到单一数据库 | MinIO 存原始文件、Milvus 存向量与 chunk 文本、PG 存会话与文档台账；职责清晰且向量是可重建的派生数据 | 删除文档需三处协同清理；三存储更新暂无事务补偿（已知遗留） |
-
----
-
-## 核心模块说明
-
-### 1. RAG 知识库（`rag/`）
-
-**摄入管线**（`rag/indexer.py` → `DocumentIndexer.index_document`）
-
-1. 校验扩展名（`.pdf` / `.docx` / `.md` / `.txt`）与文件内容，计算 MD5 与 `object_key`（`documents/YYYY/MM/filename`，已过滤路径穿越）。
-2. MD5 去重：未索引 → 正常处理；MD5 相同 → 跳过；内容更新 → 删除旧向量与旧文件后重建（标记 `updated`）。
-3. 策略模式解析器：`PDFParser` / `DocxParser` / `MarkdownParser` / `TextParser`，由 `DocumentParserCoordinator` 按类型分发。
-4. 语义分块（`semantic_splitter.py`）→ 父子块构建（`parent_child_builder.py`）→ 父子分别 Embedding → MinIO 上传原始文件 → Milvus 写入父子集合并 flush。
-
-**检索服务**（`rag/rag_service.py` → `RagService`）
-
-- `_retrieve()`：BM25 + 向量双通道检索 → RRF 融合。
-- `_rerank()`：可选 bge-reranker-large 重排，模型懒加载缓存复用；强制保留向量通道 top-1 防误杀。
-- `_build_context()`：优先使用父块 `parent_text`，缺失时回退子块 `text`。
-- `query()` / `query_stream()`：非流式与 SSE 流式生成；检索为空时跳过 LLM 返回固定的诚实降级文案。
-- 上传/删除后同步维护内存 BM25 索引；初始化时通过游标分页 `query_all()` 拉取 Milvus 全量 chunk，避免单次 query 的 `limit=2000` 静默截断。
-
-**持久化层**（`rag/storage/`）
-
-- `MilvusVectorStore`：父子双 Collection 建表、索引、插入、带标量过滤的检索、按 `doc_path_name` 删除、`query_iterator` 游标全量分页、MD5 台账查询。
-- `MinioClient`：上传 / 下载 / 删除 / 桶初始化，异常处理保证原始错误（如 `NoSuchKey`）不被变量未定义掩盖。
-- `db.py`：`sessions` / `messages` / `documents` 三张表；`save_document()` 使用 `INSERT ... ON CONFLICT (object_key) DO UPDATE ... RETURNING id` UPSERT，同名文件重新上传不会 500 且元数据保持最新。
-
-### 2. LangGraph Agent（`agent/`）
-
-| 模块 | 职责 |
-|------|------|
-| `main_graph.py` | 主图组装、条件路由、`tool_execute` 循环（最大轮数 / 时间预算 / 软 token 预算 / 依据观测决定是否继续并改写查询）、带 trace 的 invoke 封装 |
-| `state.py` | `MainState` TypedDict 与 `StateField` 字段常量，覆盖上下文、路由、工具、循环、灵感、任务规划六层状态 |
-| `router.py` | LLM 五分类意图路由；使用 JSON prefill 减少多余输出；解析失败统一 fallback `general_chat` |
-| `task_planner.py` / `task_step_executor.py` / `task_replan.py` / `task_aggregate.py` | Plan-and-Execute 四节点：JSON 规划解析与归一化、单步工具执行、失败/步数/终止判定与重规划、结构化汇总 |
-| `inspire_diverge.py` / `inspire_converge.py` | 灵感引擎：发散多条查询 → 线程并行搜索 → 证据门槛检查 → 跨界合成 |
-| `nodes/load_context.py` | 读取 PG 全量历史并转 LangChain 消息；原样注入 `MEMORY.md`（读路径不调 LLM） |
-| `nodes/result_synthesis.py` | 合并工具/规划结果生成最终回答并持久化消息 |
-| `nodes/memory_update.py` | 记忆抽取、patch 校验、Jaccard 近似去重、原子写盘（临时文件 + `os.replace` + 线程锁）、超 `MAX_MEMORY_CHARS=8000` 触发 LLM 摘要 |
-| `llm_setting.py` | LLM 单例（`get_llm`）、tenacity 指数退避重试（最多 3 次调用）、30s 超时、`invoke_llm_safe` 不抛异常降级 |
-| `tools/` | `ToolContext` / `ToolResult` 统一接口；注册表包含 `rag_search`（READ_ONLY）、`exa_search`、`tavily_search`（NETWORK）及 BOUND 分类 |
-| `bound.py` | 确定性安全边界：`NEVER_DO`、`DANGER_ZONES`、`IRON_LAWS`；`_zone_referenced` 做路径形态匹配避免误拦，`check_path` 做 realpath 判定 |
-| `trace.py` / `metrics.py` / `health.py` | JSONL 追踪（20MB 轮转、写入 try 兜底）、trace 聚合与 planning 指标、五项依赖并发健康检查（客户端超时 + 8s deadline） |
-
-**错误隔离设计**：路由、合成、记忆更新等节点均有异常保护，LLM 调用失败有安全降级，杜绝「回答已生成已入库却被后置节点异常连带 500」。
-
-### 3. 前端与交互（`static/`）
-
-- 单文件聊天前端：会话列表 / 新建 / 重命名 / 删除，知识库文档上传 / 列表 / 删除，Markdown 渲染（`marked` → `DOMPurify.sanitize` 防 XSS）。
-- 三种路径：🧠 智能体开关（`/chat/graph`）、📚 知识库开关（`/chat` + `use_rag`）、两者都关（直调 DeepSeek）。
-- SSE 流式处理：区分 `sources` / `meta` / `plan` / `delta` / `complete` / 普通格式事件；展示意图模式徽章、规划步骤卡片（pending / done / failed）与来源引用卡片。
-- 错误展示：区分服务端 error 事件与网络中断；已收到的内容保留渲染，错误信息追加展示，按钮状态可靠恢复。
-- 监控页：依赖健康状态、运行概览、意图分布、最近运行列表与 Planning 指标；所有外部文本经 HTML 转义防存储型 XSS。
-
-### 4. 数据安全与运维脚本（`scripts/`）
-
-- `seed_knowledge_base.py`：批量灌入 `dev_log/`、`docs/` 的 Markdown（支持 `--dry-run` 与 `--include-discussion`）。
-- `snapshot.py`：里程碑快照工具，备份关键入口与清单。
-- `diary.py`：读取聊天记录 jsonl，调用模型生成每日工作记录到 `docs/diary/`。
-- `analyze_chat.py`：统计聊天数据分布，为上下文窗口大小提供数据依据。
-- `backup.py` / `rebuild_index.py`：阶段 8.0c 骨架文件（接口与注释已定，函数体待实现）——设计思路是只备份 PG + MinIO 源数据，Milvus 向量作为派生数据通过重建脚本恢复。
-
----
-
-## 工程质量与实测数据
-
-### 离线测试（Mock / 纯逻辑，无需外部服务）
-
-全部通过（运行方式见「测试」一节）：
-
-| 测试文件 | 覆盖内容 | 用例数 |
-|----------|----------|--------|
-| `test/bound_test.py` | BOUND 动作/路径判定、误拦边界、realpath 检查、约束摘要 | 37 |
-| `test/app_upload_test.py` | 上传校验、UPSERT 调用、线程池委托、BM25 增量、删除三存储顺序 | 18 |
-| `test/rag_web_fixes_test.py` | RRF 父块透传、扩展名分块匹配、重排懒加载与 top1 兜底、PDF 句柄、query_stream 判空等 | 13 |
-| `test/agent_context_test.py` | 上下文全额注入、预算分配、消息裁剪、工具结果预算 | 9 |
-| `test/agent_inspire_test260626.py` | 灵感发散解析、并行搜索、证据门槛、收敛合成 | 8 |
-| `test/agent_plan_test.py` | 规划 JSON 解析、步骤执行、重规划路由、聚合 | 7 |
-| `test/agent_loop_test260625.py` | 工具循环继续/停止/改写/预算等路径 | 4 |
-| **合计** | | **96** |
-
-另有 `test/agent_paths_test.py`（5 条黄金路径，真实调 LLM），其中「记忆读取」为已记录的 `known_issue`（被路由误判为 `rag_search`）。
-
-### RAGAS 评估基线
-
-来源：`eval_results/eval_report_20260705_131252.json`（4 条自动生成样本，重排关闭）
-
-| 指标 | 得分 |
-|------|------|
-| 忠实度 faithfulness | 0.81 |
-| 上下文召回 context_recall | 0.50 |
-| 上下文精确 context_precision | 0.37 |
-| 答案相关度 answer_relevancy | 0.34 |
-
-> 这是**基线不是结论**：样本仅 4 条，且 DeepSeek 不支持 `n>1`，`answer_relevancy` 调低了 strictness。列出它说明「评估管线已跑通、有可对比基准」，不代表检索质量已达标。
-
-### Trace 运行数据
-
-`logs/agent_trace.jsonl` 共 145 条事件、35 个 trace：`run_start` 34、`route_decision` 33、`bound_check` 13、`tool_execute` 13、`plan_created` 4、`plan_step_execute` 9、`plan_aggregate` 2、`inspire_diverge` / `inspire_converge` 各 1。
+| 关键词检索 | BM25（jieba 分词 + rank-bm25）+ RRF（k=60） |
+| Embedding / 重排 | BGE-large-zh-v1.5（SiliconFlow API 默认 / 本地模式可选）；bge-reranker 默认关闭 |
+| 存储 | PostgreSQL 16 · MinIO · Milvus + etcd |
+| 文档解析 | PyMuPDF4LLM（PDF→Markdown）· markitdown（DOCX→Markdown）· 自写 MD/TXT |
+| 可观测 | structlog JSON 日志 · 自研 trace/metrics/health · Langfuse Cloud（可选）· LangSmith（可选） |
+| 部署 | Dockerfile + Docker Compose（PG / MinIO / Milvus / etcd / app） |
+| 评估 | `scripts/eval_ingest.py` 灌库评测集 · RAGAS 回答质量评估 |
 
 ---
 
@@ -298,202 +139,180 @@ flowchart TB
 
 ### 环境要求
 
-- Python 3.12+、[uv](https://github.com/astral-sh/uv)、Docker + Docker Compose
+- Docker + Docker Compose（Linux；compose 使用 `network_mode: host`）
 - DeepSeek API Key（必需）
-- SiliconFlow API Key（Embedding 默认走 API，必需；也可改 `EMBEDDING_MODE=local` 本地加载）
-- Exa / Tavily API Key（可选，不配则对应联网搜索工具不可用）
+- SiliconFlow API Key（Embedding 默认 API 模式，必需）
+- Exa / Tavily（可选，联网搜索）
 
-### 1. 安装依赖
+### 方式一：Docker 一条命令启动（推荐）
 
 ```bash
 cd personal_assistant
-uv sync
+cp .env.example .env            # 首次：填入 DEEPSEEK_API_KEY、EMBEDDING_API_KEY
+docker compose up -d --build    # 一条命令：构建 app + 启动 etcd/minio/milvus/postgres/app
+docker compose ps               # 确认 5 个容器 healthy
 ```
 
-### 2. 启动基础设施
+启动后访问：
 
-```bash
-docker compose up -d
-docker compose ps   # 确认 etcd / minio / milvus / postgres 均为 healthy
-```
-
-| 服务 | 地址 | 默认凭证 |
-|------|------|----------|
-| PostgreSQL | `localhost:15433` | `postgres` / `postgres` |
-| MinIO API / 控制台 | `localhost:9000` / `http://localhost:9001` | `minioadmin` / `minioadmin` |
-| Milvus | `localhost:19530` | — |
-| etcd | `localhost:2379` | — |
-
-> etcd / MinIO / Milvus 使用 `network_mode: host`，端口直接落在宿主机；PostgreSQL 走 `15433:5432` 端口映射。Milvus Standalone 需要 `seccomp:unconfined`。
-
-### 3. 配置环境变量
-
-```bash
-cp .env.example .env
-# 编辑 .env，至少填入 DEEPSEEK_API_KEY 与 EMBEDDING_API_KEY
-```
-
-常用变量（完整列表见 `rag/config.py`）：
-
-| 变量 | 默认值 / 说明 |
-|------|---------------|
-| `DEEPSEEK_API_KEY` | 必需，DeepSeek API Key |
-| `EMBEDDING_MODE` | `api`（ECS 内存受限时的默认）或 `local` |
-| `EMBEDDING_API_KEY` | api 模式下必需（SiliconFlow） |
-| `EXA_API_KEY` / `TAVILY_API_KEY` | 可选，联网搜索工具 |
-| `USE_RERANK` | `false`；开启会加载约 1.3GB 的 bge-reranker-large |
-| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DATABASE` | PostgreSQL 连接（默认 `127.0.0.1:15433`） |
-| `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | MinIO 连接 |
-| `MILVUS_HOST` / `MILVUS_PORT` / `MILVUS_DB_NAME` | Milvus 连接 |
-| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | 可选，LangSmith 追踪 |
-
-### 4. 启动服务
-
-```bash
-uv run app.py
-```
-
-| 页面 | URL |
-|------|-----|
+| 页面 / 接口 | 地址 |
+|---|---|
 | 聊天界面 | http://localhost:1000/ |
+| 灌库任务页 | http://localhost:1000/ingest |
 | 监控仪表盘 | http://localhost:1000/monitor |
 | 健康检查 | http://localhost:1000/api/health |
-| 运行指标 | http://localhost:1000/api/metrics |
+| 成本预算 | http://localhost:1000/api/usage |
 
-> 端口 1000 目前硬编码在 `app.py` 的 `uvicorn.run(...)` 中（已知限制）。
+> **关于 app 镜像**：Dockerfile 只安装 API 模式运行时依赖，**跳过** torch / CUDA / sentence-transformers / transformers / datasets / ragas 等本地模型与离线评估重依赖（pandas 保留，因为 pymilvus 导入时会用到）（默认 `EMBEDDING_MODE=api`、`USE_RERANK=false` 不需要它们），避免镜像膨胀到数 GB。需要本地 BGE / 重排或跑 RAGAS 评估时，请用方式二在宿主机执行 `uv sync`。  
+> 端口可用 `APP_PORT=8080 docker compose up -d --build` 覆盖；容器内 `network_mode: host` 通过 `127.0.0.1:15433/9000/19530` 访问同机容器服务。
 
-### 5.（可选）灌入示例知识库
-
-```bash
-uv run python scripts/seed_knowledge_base.py --dry-run            # 先看会灌哪些文件
-uv run python scripts/seed_knowledge_base.py                      # 真正入库
-uv run python scripts/seed_knowledge_base.py --include-discussion # 额外包含 docs/讨论过程/
-```
-
-### 6.（可选）运行 RAGAS 评估
+### 方式二：本地开发（uv + 基础设施容器）
 
 ```bash
-uv run python rag/evaluate.py
-# 从 Milvus 取父块 → 自动出题（结果缓存到 eval_results/testset.json）
-# → 跑 RagService → 中文字段报告输出到 eval_results/
+uv sync                                 # 安装完整依赖（含本地模型 / 评估）
+docker compose up -d etcd minio milvus postgres
+cp .env.example .env                    # 填入 API Key
+uv run app.py                           # 启动 FastAPI，默认 0.0.0.0:1000
 ```
 
----
+### 常用环境变量
 
-## 测试
+| 变量 | 说明 |
+|------|------|
+| `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | LLM（必需） |
+| `EMBEDDING_MODE` | `api`（默认）/ `local` |
+| `EMBEDDING_API_KEY` / `EMBEDDING_API_MODEL` | API 模式向量化（默认 BAAI/bge-large-zh-v1.5） |
+| `APP_HOST` / `APP_PORT` | Web 监听地址 / 端口（默认 `0.0.0.0` / `1000`） |
+| `PG_HOST` / `PG_PORT` / `PG_DATABASE` / `PG_USER` / `PG_PASSWORD` | PostgreSQL（默认 `127.0.0.1:15433`） |
+| `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_BUCKET` | MinIO（默认 `127.0.0.1:9000`） |
+| `MILVUS_HOST` / `MILVUS_PORT` / `MILVUS_DB_NAME` | Milvus（默认 `127.0.0.1:19530`） |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | 可选，Langfuse 链路追踪 |
+| `OSS_ENDPOINT` / `OSS_BUCKET` | 可选，备份上传 OSS（AK/SK 在 ossutil 配置） |
+| `USE_RERANK` / `RETRIEVAL_TOP_K` / `RERANK_TOP_N` | 重排与检索参数 |
 
-```bash
-# 离线单元测试 / Mock（无需外部服务，全部应通过）
-PYTHONPATH=. uv run python test/bound_test.py
-PYTHONPATH=. uv run python test/rag_web_fixes_test.py
-PYTHONPATH=. uv run python test/app_upload_test.py
-PYTHONPATH=. uv run python test/agent_context_test.py
-PYTHONPATH=. uv run python test/agent_plan_test.py
-PYTHONPATH=. uv run python test/agent_loop_test260625.py
-PYTHONPATH=. uv run python test/agent_inspire_test260626.py
-
-# 黄金路径回归（真实调 LLM，需要 .env 与可用的 LLM API）
-PYTHONPATH=. uv run python test/agent_paths_test.py
-```
+完整模板见 `.env.example`。预算常量（日 2 元熔断 / 月 60 元告警）在 `agent/llm_usage.py`。
 
 ---
 
 ## API 一览
 
-### 聊天
+### 聊天与会话
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/chat` | 流式 / 非流式聊天；`use_rag=true` 走 RAG 管线 |
-| `POST` | `/chat/graph` | Agent 编排，SSE 事件：`meta` / `plan` / `sources` / `delta` / `content` |
+| `POST` | `/chat` | 直调或 RAG 聊天（`use_rag` / `stream`） |
+| `POST` | `/chat/graph` | Agent 编排，SSE 事件（`meta`/`plan`/`sources`/`delta`/...） |
+| `GET/POST/DELETE/PUT` | `/sessions...` | 会话列表、创建、删除、重命名、历史消息 |
 
-### 会话
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| `GET` | `/sessions` | 会话列表（最近活动倒序，含标题与消息数） |
-| `POST` | `/sessions` | 新建会话 |
-| `PUT` | `/sessions/{id}/rename` | 重命名会话 |
-| `DELETE` | `/sessions/{id}` | 删除会话 |
-| `GET` | `/sessions/{id}/messages` | 历史消息 |
-
-### 知识库
+### 知识库与灌库
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/documents/upload` | 上传文档：校验 → 解析 → 分块 → 向量化 → MinIO + Milvus → PG UPSERT |
-| `GET` | `/api/documents` | 文档列表 |
-| `DELETE` | `/api/documents/{object_key:path}` | 删除文档（BM25 索引 → Milvus + MinIO → PG 三处清理） |
+| `POST` | `/api/documents/upload` | 旧同步上传路径（解析→分块→入库） |
+| `GET` / `DELETE` | `/api/documents` / `/api/documents/{object_key:path}` | 文档列表 / 三存储删除 |
+| `POST` | `/api/ingest/tasks` | 创建灌库智能体任务（上传到 staging） |
+| `GET` | `/api/ingest/tasks` / `/api/ingest/tasks/{task_id}` | 任务列表 / 单个任务状态与提案 |
+| `POST` | `/api/ingest/tasks/{task_id}/confirm` | HITL 确认：`ok` / `discard`，HITL#1 可带 `proposal_patch` |
+| `GET` | `/api/ingest/tasks/{task_id}/events` | 任务进度 SSE |
+| `GET` | `/ingest` | 灌库任务页面 |
 
-上传大小上限 50MB（可配 `MAX_FILE_SIZE`），空文件返回 400、超限返回 413、类型不支持或解析为空返回 400；同步重活统一丢线程池执行，避免阻塞事件循环。
-
-### 可观测
+### 可观测与运维
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/health` | PG / Milvus / MinIO / LLM / Embedding 五项健康状态与延迟 |
-| `GET` | `/api/metrics` | trace 聚合（最近 20 次运行）+ planning 专项指标 |
-| `GET` | `/monitor` | 监控仪表盘 HTML |
+| `GET` | `/api/health` | 七项检查：postgresql/milvus/minio/llm/embedding/checkpointer/llm_budget |
+| `GET` | `/api/metrics` | trace 聚合（最近运行、意图分布、planning 指标） |
+| `GET` | `/api/usage?days=7` | 今日/本月成本 + 预算状态 + 按天用量（最多 30 天） |
+| `GET` | `/monitor` | 监控仪表盘（健康、trace、LLM 成本面板） |
+
+---
+
+## 测试与评估
+
+```bash
+# 离线单测 / Mock（不连外部服务）
+PYTHONPATH=. uv run python test/ingest_survey_test.py     # 长文档 survey（55 项）
+PYTHONPATH=. uv run python test/ingest_slice1_test.py     # 灌库切片 1（15 项）
+PYTHONPATH=. uv run python test/ingest_slice2_test.py     # 灌库切片 2（34 项）
+PYTHONPATH=. uv run python test/eval_ingest_test.py       # 评测脚本纯函数（16 项）
+PYTHONPATH=. uv run python test/cost_budget_test.py       # 成本预算/健康检查（37 项）
+PYTHONPATH=. uv run python test/db_pool_test.py           # db 连接池（22 项）
+PYTHONPATH=. uv run python test/llm_usage_test.py         # LLM 记账（49 项）
+PYTHONPATH=. uv run python test/ragas_eval_test.py        # RAGAS 扩评估纯函数（11 项）
+PYTHONPATH=. uv run python test/health_checkpointer_test.py
+PYTHONPATH=. uv run python test/indexer_update_test.py
+PYTHONPATH=. uv run python test/backfill_content_hash_test.py
+PYTHONPATH=. uv run python test/reconcile_ledger_test.py
+# 其它：bound / app_upload / agent_context / agent_plan / agent_loop / agent_inspire / checkpointer
+
+# 灌库评测集（真实 PG/MinIO/Milvus/LLM）
+PYTHONPATH=. uv run python scripts/eval_ingest.py --compare eval_results/ingest_eval/baseline_20261229.json
+
+# RAGAS 40 条中文扩评估（需完整依赖，宿主机执行）
+uv run python -m rag.evaluate --generate --generate-only   # 从 Milvus 父块生成 eval_results/ragas_eval/testset_40.json
+uv run python -m rag.evaluate --testset eval_results/ragas_eval/testset_40.json \
+  --output-dir eval_results/ragas_eval --limit 2           # 2 条小样验收
+uv run python -m rag.evaluate --testset eval_results/ragas_eval/testset_40.json \
+  --output-dir eval_results/ragas_eval                     # 复用缓存回答，跑完整 40 条
+```
+
+**评估基线（2026-12-30）**：
+
+| 评测集 | 样本数 | 忠实度 | 上下文召回率 | 上下文精确率 | 答案相关性 | 来源文档命中率 |
+|--------|-------|--------|-------------|-------------|-----------|---------------|
+| 旧英文基线（`eval_results/eval_report_20260705_131252.json`） | 4 | 0.811 | 0.500 | 0.375 | 0.338 | — |
+| 中文扩评估（`eval_results/ragas_eval/eval_report_20261230_165452.json`） | 40 | 0.858（有效 39） | 0.850 | 0.825 | 0.645 | 1.000（40/40） |
+
+> 两套测试集题目不同，**不能直接比较涨跌**；中文 40 条基线用于后续改检索 / Prompt 后回归对比。来源命中为文档级（期望来源文档是否在 top-5 中），不等于父块命中。
+
+灌库评测基线：10 文件（2 succeeded / 7 discarded / 1 skipped），人工评分元数据均分 4.00；长文档 survey 后每篇 6–11 次 LLM 调用、成本约 0.045–0.091 元，短文档 1 次调用约 0.002–0.004 元。
 
 ---
 
 ## 项目结构
 
-```
+```text
 personal_assistant/
-├── app.py                      # FastAPI 入口：聊天 / RAG / Agent / 文档 / 可观测（835 行）
-├── db.py                       # PostgreSQL 抽象层：sessions / messages / documents（365 行）
-├── logging_setup.py            # 阶段 8.0b 骨架：structlog 结构化日志（待实现）
-├── docker-compose.yml          # etcd + MinIO + Milvus + PostgreSQL
+├── app.py                      # FastAPI 入口：聊天 / RAG / Agent / 灌库任务 / 可观测
+├── db.py                       # PG 台账 + psycopg2 连接池（ThreadedConnectionPool）
+├── logging_setup.py            # structlog JSON 日志 + request_id / job_id
+├── Dockerfile / .dockerignore  # 应用镜像（API 模式轻量依赖）
+├── docker-compose.yml          # etcd + MinIO + Milvus + PostgreSQL + app
 ├── pyproject.toml / uv.lock
-├── .env.example                # 环境变量模板
+├── .env.example
 │
-├── agent/                      # LangGraph Agent
-│   ├── main_graph.py           # 主图构建 + tool_execute 循环 + trace 封装
-│   ├── state.py                # MainState + StateField
-│   ├── router.py               # LLM 五分类意图路由
-│   ├── bound.py                # deny-first 安全边界
-│   ├── context_budget.py       # 三区字符预算与裁剪工具
-│   ├── llm_setting.py          # LLM 单例 + tenacity 重试 + 超时 + 降级
-│   ├── llm_usage.py            # 阶段 8.0a 骨架：token 记账与预算熔断（待实现）
-│   ├── checkpointer.py         # 阶段 8.0a 骨架：PostgresSaver 替换 MemorySaver（待实现）
-│   ├── trace.py                # JSONL 追踪 + LangSmith 钩子
-│   ├── metrics.py              # trace 聚合 + planning 指标
-│   ├── health.py               # 五项依赖健康检查
-│   ├── task_*.py               # Plan-and-Execute 四节点
-│   ├── inspire_*.py            # 灵感引擎发散 / 收敛
+├── agent/
+│   ├── main_graph.py           # 主图（意图路由 / 工具循环 / 任务规划 / 灵感）
+│   ├── checkpointer.py         # PostgresSaver + psycopg3 连接池
+│   ├── llm_setting.py          # LLM 单例 + 重试 + 超时 + 降级
+│   ├── llm_usage.py            # token 记账 + 日 2 元熔断 + 月 60 元告警
+│   ├── langfuse_setup.py       # Langfuse Cloud 可选接入
+│   ├── health.py / metrics.py / trace.py
+│   ├── task_store.py           # agent_tasks 表（状态/进度/提案/结果）
+│   ├── bound.py / context_budget.py
+│   ├── task_*.py / inspire_*.py / router.py
 │   ├── nodes/                  # load_context / result_synthesis / memory_update
-│   └── tools/                  # registry / base / rag_search / web_search
+│   ├── tools/                  # rag_search / exa_search / tavily_search
+│   └── subgraphs/ingest/       # state.py（Proposal/ChunkSurvey）/ nodes.py / graph.py
 │
-├── rag/                        # RAG 知识库
-│   ├── config.py               # 全部配置项与默认值
-│   ├── indexer.py              # 文档摄入 + MD5 去重 + 更新 / 删除
-│   ├── rag_service.py          # 双通道检索 → RRF → 重排 → 上下文 → LLM
-│   ├── evaluate.py             # RAGAS 评估 + 中文报告
-│   ├── embedding.py            # BGE 本地 / API 双模式
-│   ├── parser/                 # 策略模式 4 种解析器
+├── rag/
+│   ├── config.py / indexer.py / rag_service.py / evaluate.py / embedding.py
+│   ├── parser/                 # PDF(PyMuPDF4LLM) / DOCX(markitdown) / Markdown / Text
 │   ├── chunker/                # semantic_splitter + parent_child_builder
-│   ├── storage/                # minio_client + vector_store（Milvus 父子双集合）
-│   └── retrieval/              # bm25 + vector_retriever + rrf_fusion
+│   ├── storage/                # MinIO + Milvus 父子双集合
+│   └── retrieval/              # BM25 + 向量 + RRF
 │
-├── static/
-│   ├── index.html              # 聊天前端（2,105 行）
-│   ├── monitor.html            # 监控仪表盘（333 行）
-│   └── marked.min.js / purify.min.js
-│
+├── static/                     # index.html / ingest.html / monitor.html
 ├── scripts/
-│   ├── seed_knowledge_base.py  # 批量灌库 CLI
-│   ├── snapshot.py             # 里程碑快照
-│   ├── diary.py                # 聊天记录 → 每日工作记录
-│   ├── analyze_chat.py         # 聊天数据窗口统计
-│   ├── backup.py               # 阶段 8.0c 骨架：备份到 OSS（待实现）
-│   └── rebuild_index.py        # 阶段 8.0c 骨架：从 MinIO + PG 重建向量库（待实现）
-│
-├── test/                       # 离线 mock 测试 + 黄金路径回归
-├── docs/                       # 阶段技术方案、审查报告、状态文件
-├── dev_log/                    # 72 篇开发日志（按阶段归档）
-├── eval_results/               # RAGAS 评估报告与测试集
-├── logs/agent_trace.jsonl      # 本地 trace 日志
+│   ├── eval_ingest.py          # 灌库评测（10 文件，真实三存储 + LLM）
+│   ├── backup.py / rebuild_index.py / reconcile_ledger.py
+│   ├── backfill_content_hash.py
+│   ├── seed_knowledge_base.py / diary.py / snapshot.py
+├── test/                       # 离线 mock 单测 + 黄金路径
+├── docs/                       # 技术方案、规格、runbook、审查报告、面试题卡
+├── dev_log/                    # 开发日志
+├── eval_results/               # 灌库评测 / RAGAS 评估结果
+├── logs/                       # app.log / agent_trace.jsonl
 └── memory/MEMORY.md            # 文件式用户记忆
 ```
 
@@ -501,68 +320,47 @@ personal_assistant/
 
 ## 开发进度与路线图
 
-```
-✅ 阶段 5     RAG 全链路（解析 / 父子分块 / 混合检索 / RAGAS 评估）
-✅ 阶段 5.5   SQLite → PostgreSQL 迁移
-✅ 阶段 6     Agent 骨架 → 文件式记忆 → Harness（BOUND / trace / 黄金路径）→ 多轮 loop → 灵感引擎
-✅ 阶段 7.0   知识库灌入 + 端到端四用例跑通
-✅ 阶段 7.1   Plan-and-Execute 任务规划
-✅ 阶段 7.2   上下文工程
-✅ 阶段 7.3   可观测 + RAGAS 评估
-✅ 阶段 7.4   展示层（前端 Agent 元数据 + 监控页）
-✅ 阶段 7 审查 P0/P1 缺陷批量修复 + RAG/Web 层逐文件审查修复（P1×8）
-🔄 阶段 8     生产化：8.0a/b/c 骨架与讲义已就绪，待进入实现
+```text
+✅ 阶段 5    RAG 全链路（解析 / 父子分块 / 混合检索 / RAGAS）
+✅ 阶段 5.5  SQLite → PostgreSQL
+✅ 阶段 6    Agent 骨架 + 记忆 + Harness + 多轮 loop + 灵感引擎
+✅ 阶段 7    灌库 E2E + Plan-and-Execute + 上下文工程 + 可观测 + 展示层
+✅ 阶段 7 审查缺陷修复（P0 / 批 A-D / RAG&Web P1×8）
+✅ 8.0a      检查点 PostgresSaver + 成本熔断 + 主图清理
+✅ 8.0b      结构化日志基线 + Langfuse
+✅ 8.0c      备份/重建脚本 + 真实恢复演练 + runbook + OSS 异地备份定时任务
+✅ 8.1 切片1/2 受控灌库 Agent + 提案编辑 + content_hash 去重 + 同名 upsert（冻结）
+✅ #15       灌库评测集 10 文件基线
+✅ #18       数据对账（清孤儿 / 回填 content_hash / 重建回写台账 / reconcile）
+✅ #19       成本监控补齐：日 2 元熔断 + 月 60 元告警 + /api/usage + db 连接池 + 单条 MD5 查重
+✅ #29       长文档 survey 节点（全文 / Map-Reduce 导读 / no_text）
+✅ #20(部分) Dockerfile + Docker Compose 一条命令启动 + README 更新
+⬜ #20(剩余) 录屏评估、面试准备（RAGAS 40 条扩评估已完成）
 ```
 
-阶段 8 的目标是把「能跑的 demo」变成「敢让别人用的系统」，核心交付是带人工确认（HITL）的智能灌库 Agent。详细方案见 [`docs/阶段8技术方案.md`](docs/阶段8技术方案.md)。
-
-| 项 | 状态 |
-|----|------|
-| `agent/llm_setting.py`：LLM 单例 + 重试 + 超时 + 降级 | ✅ 已实现并接入各节点 |
-| `agent/checkpointer.py`：PostgresSaver 替换 MemorySaver、PG 连接池 | ⬜ 骨架就绪，待实现 |
-| `agent/llm_usage.py`：token 记账、每日成本熔断 | ⬜ 骨架就绪，待实现 |
-| `logging_setup.py`：structlog JSON + request_id / job_id | ⬜ 骨架就绪，待实现 |
-| `scripts/backup.py` + `rebuild_index.py`：OSS 异地备份与索引重建 | ⬜ 骨架就绪，待实现 |
-| 主图规范化：节点签名统一 `(state, config)`、移除 9 个适配闭包、`tool_execute` 迁移 | ⬜ 待开始 |
-| 智能灌库 Agent：`intake → analyze → propose → ⏸HITL → apply → commit → verify` | ⬜ 未开始（阶段 8 核心） |
+阶段 8 方案见 [`docs/阶段8技术方案.md`](docs/阶段8技术方案.md)，最新进度见 [`docs/上次会话成果.md`](docs/上次会话成果.md)。
 
 ---
 
 ## 已知限制
 
-> 写在这里是因为面试官可能会对照代码看：与其被发现，不如自己先说清楚。
-
-| 限制 | 影响 | 计划 |
-|------|------|------|
-| Agent Graph 非真流式：`result_synthesis` 使用同步 `invoke()` | 长回答需等生成完才一次性返回 | 阶段 8.2 `astream` 重构 |
-| checkpoint 使用 `MemorySaver`，且当前每次请求重建图（P0-2） | 服务重启会话存档丢失；提为模块级图时需同步处理 reducer 跨轮累积 | 阶段 8.0a |
-| 单 worker 假设：BM25 索引、LLM 单例、内存 checkpoint 都在进程内 | 不能直接多 worker 横向扩展 | 已文档化，后续迁移 |
-| 升级为模块级图时的 P0-2 风险 | `build_graph()` 每请求重建导致 MemorySaver 形同虚设；修好图级别后 `add`/`add_messages` reducer 会开始跨轮累积 | 与 8.0a 一并处理 |
-| 三存储更新无事务补偿 | `indexer` 更新文档时先删旧数据再写新数据，中途失败会丢失旧数据 | 改为先写新后删旧或引入对账 |
-| 检索召回与 RRF 排名精度 | `vector_store.search()` 先去重后条数可能少于 `top_k`；RRF rank 使用 enumerate 位置而非「文档第几个出现」 | 调整召回倍率与排名计算 |
-| Office 解析临时文件固定 `.tmp` 后缀 | markitdown 依赖扩展名识别格式，DOCX 上传可能解析失败 | 解析接口携带原 `file_type` 后实测 |
-| BOUND 尚未接入真实写 / 执行类工具 | 当前仅只读/联网工具，`NEVER_DO` 属防御性预留，动作检查不会命中 | 接入 shell / 文件写工具时传入真实动作与路径，并调用 `check_path()` |
-| 黄金路径 case 5「记忆读取」被误判为 `rag_search` | 意图路由准确度有限 | 已用 golden set 记录，计划阶段 8.2 量化优化 |
-| 端口 1000 硬编码在 `app.py` | 不方便容器化 / 改端口 | 阶段 8.0b 抽配置 |
-| 最近修复（`save_document` UPSERT、`query_all` 分页）缺真实库冒烟 | 已有 mock 单测与语法检查，但开发环境 Docker daemon 未启动，尚未对真实 Milvus / PG 实测 | 启动 `docker compose up -d` 后补端到端验证 |
+| 限制 | 说明 |
+|------|------|
+| Agent Graph 非逐 token 流式 | `result_synthesis` 用同步 `invoke()`，后续可升级 `astream` |
+| 单 worker 假设 | BM25 索引 / LLM 单例 / 内存任务集合在进程内，不能直接多 worker 横向扩展 |
+| BOUND 安全层未完全落地 | 目前为只读/联网工具，写/执行类工具接入前需补真实动作与路径校验（#22） |
+| 黄金路径 case 5 | 「记忆读取」被误判为 `rag_search`，已记录 known issue |
+| 扫描 PDF 无 OCR | `survey` 会识别 `no_text` 并建议 OCR，不自动 OCR |
+| 长文档抽样上限 | >20 块时按 20 块均匀抽样（`sampled=True`），极长文档可能丢局部细节；阈值/块大小是初始经验值，待更多评测标定 |
+| Docker 镜像不含本地模型/评估重依赖 | 容器面向 API 模式；本地 BGE / 重排 / RAGAS 用宿主机 `uv sync` |
+| OSS 旧备份清理 | 未自动清理 `KEEP_OSS_COPIES`，留待后续 |
 
 ---
 
 ## 开发文档
 
-- 各阶段技术方案：[`docs/阶段5技术方案.md`](docs/阶段5技术方案.md) · [`docs/阶段6技术方案.md`](docs/阶段6技术方案.md) · [`docs/阶段7技术方案.md`](docs/阶段7技术方案.md) · [`docs/阶段8技术方案.md`](docs/阶段8技术方案.md)
-- 代码审查报告：[`docs/审查报告_阶段7_agent层.md`](docs/审查报告_阶段7_agent层.md) · [`docs/审查报告_阶段7_rag_web层.md`](docs/审查报告_阶段7_rag_web层.md)
-- 开发日志与踩坑记录：[`dev_log/`](dev_log/)（72 篇，按阶段归档）
-- 当前动态状态：[`docs/上次会话成果.md`](docs/上次会话成果.md)
-
----
-
-## 相关资源
-
-- [DeepSeek API](https://platform.deepseek.com/api-docs/) · [LangGraph](https://langchain-ai.github.io/langgraph/) · [Milvus](https://milvus.io/docs/) · [RAGAS](https://docs.ragas.io/) · [BGE Embedding](https://huggingface.co/BAAI/bge-large-zh-v1.5)
-- RRF 原论文：Cormack et al., *Reciprocal Rank Fusion outperforms Condorcet and individual rank learning methods*, SIGIR 2009
-
----
-
-**作者**：[Yukang317](https://github.com/Yukang317)
-**最后更新**：2026-12-20
+- 技术方案：`docs/阶段5技术方案.md` · `docs/阶段6技术方案.md` · `docs/阶段7技术方案.md` · `docs/阶段8技术方案.md`
+- 规格与 runbook：`docs/阶段8.1_切片1_规格.md` · `docs/阶段8.1_切片2_规格.md` · `docs/阶段8.1_长文档提案_规格.md` · `docs/runbook.md`
+- 代码审查：`docs/审查报告_阶段7_agent层.md` · `docs/审查报告_阶段7_rag_web层.md`
+- 开发日志：`dev_log/`（每阶段记录讨论、踩坑、测试数字）
+- 当前动态状态：`docs/上次会话成果.md` · 待办：`docs/待办清单_20261225.md`

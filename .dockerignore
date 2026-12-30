@@ -1,0 +1,31 @@
+# 敏感信息
+.env
+
+# 本地虚拟环境与缓存
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Git / IDE / 本地状态
+.git/
+.gitignore
+.cursor/
+.langgraph_api/
+
+# 宿主数据与运行时产物
+data/
+logs/
+backups/
+memory/
+eval_results/
+docs/
+dev_log/
+test/
+
+# 本地数据库、备份与临时文件
+chat.db
+*.bak
+README.md.bak
+backups/
+临时内容.txt

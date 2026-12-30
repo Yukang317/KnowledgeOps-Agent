@@ -97,4 +97,37 @@ services:
       timeout: 20s
       retries: 3
 
+  # 应用容器（阶段 8.1 #20）：一条命令 docker compose up -d --build 启动全部服务
+  app:
+    container_name: pa-app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env                       # 读取 DEEPSEEK_API_KEY / EMBEDDING_API_KEY / PG_* 等配置
+    environment:
+      # network_mode: host 下 127.0.0.1 就是宿主机，app 通过宿主机端口访问 PG/MinIO/Milvus
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "${APP_PORT:-1000}"
+    volumes:
+      - ./logs:/app/logs           # 结构化日志落宿主机（logs/app.log 按天轮转）
+      - ./memory:/app/memory       # 用户画像 MEMORY.md 落宿主机，容器重建不丢
+    network_mode: host             # 与 etcd/minio/milvus 一致，才能连 127.0.0.1:15433/9000/19530
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      # 只探 /monitor（纯 HTML，不触外部 API）；用 $$ 防止 compose 提前展开 $APP_PORT；
+      # 用 python 标准库 urllib，不依赖 curl（镜像不装系统包）
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:$${APP_PORT:-1000}/monitor', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
 
