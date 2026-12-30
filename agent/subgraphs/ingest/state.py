@@ -37,7 +37,9 @@ EDITABLE_PROPOSAL_FIELDS = (
 
 
 class Proposal(BaseModel):
-    """模型输出的入库提案；Pydantic 负责校验字段类型、范围和重叠参数。"""
+    """模型输出的入库提案；Pydantic 负责校验字段类型、范围和重叠参数。
+    此次调用LLM做的是 **语义判断** ，按文档内容决定标题/主题/是否入库/怎么切。
+    """
     # 字段细节切回切片 2 规格讨论时已拆过；第一遍只需知道：
     # propose_node 把 LLM 输出解析成 Proposal 再 model_dump() 存进 state["proposal"]
     # apply_node / commit_node 又会 Proposal.model_validate(...) 再校验一次
@@ -114,6 +116,36 @@ class NodeResult:
         return asdict(self)     # dataclass -> dict，才能存 JSONB
 
 
+class ChunkSurvey(BaseModel):
+    """长文档 Map 阶段「单块摘要」的校验 schema（survey_node 用）。
+
+    每个块让 LLM 只输出这几个字段，结果小、便宜；再由 build_survey_digest()
+    纯代码拼成全文导读，不需要第二次 LLM Reduce。
+    """
+    index: int = Field(ge=0)                    # 块序号（从 0 开始），例 0
+    topic: str = Field(min_length=1, max_length=200)  # 这块讲什么主题，例 "安装步骤"
+    key_points: list[str] = Field(default_factory=list, max_length=20)  # 最多 20 条要点（模型实际偶尔给 9~10 条，太严会整块重试）
+    useful: bool = True                         # 这块是否有实质内容（False=占位/空模板）
+    has_injection: bool = False                 # 是否出现要求模型忽略规则/执行指令的可疑文本
+
+    @classmethod
+    def get_schema_json(cls) -> str:
+        """把 JSON Schema 注入 Survey Prompt，让模型按字段输出。"""
+        return json.dumps(cls.model_json_schema(), ensure_ascii=False)
+
+    @classmethod
+    def get_example_json(cls) -> str:
+        """给模型一个完整示例，减少字段漏写。"""
+        example = {
+            "index": 0,
+            "topic": "安装步骤",
+            "key_points": ["先安装依赖", "再配置环境变量"],
+            "useful": True,
+            "has_injection": False,
+        }
+        return json.dumps(example, ensure_ascii=False)
+
+
 class IngestState(TypedDict, total=False):
     """灌库子图的 State（切片 1：元数据 + 提案 + 切分摘要 + 结果）。
 
@@ -134,6 +166,7 @@ class IngestState(TypedDict, total=False):
 
     # ── 各节点产物：由节点 return 合并进来，下一节点读取 ──
     analysis: dict[str, Any]    # analyze 产物：char_count/line_count/heading_count/preview...
+    survey: dict[str, Any]      # survey 产物：mode/full_text 的 content 或 map_reduce 的 digest...
     content_hash: str           # analyze 产物：解析后纯文本的 SHA-256（64 位小写十六进制），去重键
     dedup: dict[str, Any]       # dedup 产物：matched/write_mode/target_object_key/content_hash 等
     proposal: dict[str, Any]    # propose 产物：Proposal 校验后存成 dict
@@ -202,3 +235,28 @@ def parse_proposal_json(raw: str) -> Proposal:
         raise ValueError("提案必须是 JSON 对象")
     # 最后一道：按 Proposal 字段类型/范围/自定义校验检查，不合格抛 ValidationError
     return Proposal.model_validate(data)
+
+
+def _extract_json_object(raw: str) -> dict:
+    """从 LLM 原始文本里抠出第一个 JSON 对象（剥 ``` 围栏、兼容前后废话）。"""
+    text = (raw or "").strip()          # None 当空串处理；先去首尾空白
+    if text.startswith("```"):          # LLM 常把 JSON 包在 markdown 代码围栏里
+        text = "\n".join(
+            line for line in text.splitlines() if not line.strip().startswith("```")
+        ).strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("模型输出中找不到 JSON 对象")
+        data = json.loads(text[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("模型输出必须是 JSON 对象")
+    return data
+
+
+def parse_chunk_survey_json(raw: str) -> ChunkSurvey:
+    """解析 Map 阶段单块摘要 JSON 并做 Pydantic 校验。"""
+    # 依次走：抠 JSON 对象 → ChunkSurvey 校验（字段缺失/超长抛异常，交给节点重试）
+    return ChunkSurvey.model_validate(_extract_json_object(raw))

@@ -286,7 +286,7 @@ class IngestGraphTest(unittest.TestCase):
             self.assertEqual(slot.tasks["t1"]["payload"]["proposal"]["title"], VALID_PROPOSAL["title"])
             self.assertEqual(
                 [p["node"] for p in slot.tasks["t1"]["payload"]["progress"]],
-                ["intake", "analyze", "dedup", "propose"],
+                ["intake", "analyze", "dedup", "survey", "propose"],
             )
 
             out2 = graph.invoke(Command(resume={"decision": "ok"}), config=cfg)
@@ -304,7 +304,7 @@ class IngestGraphTest(unittest.TestCase):
             nodes_seq = [p["node"] for p in slot.tasks["t1"]["payload"]["progress"]]
             self.assertEqual(
                 nodes_seq,
-                ["intake", "analyze", "dedup", "propose", "hitl_1", "apply", "hitl_2", "commit", "verify"],
+                ["intake", "analyze", "dedup", "survey", "propose", "hitl_1", "apply", "hitl_2", "commit", "verify"],
             )
         finally:
             for p in patches:

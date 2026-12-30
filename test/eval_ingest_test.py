@@ -143,14 +143,14 @@ class ReportTest(unittest.TestCase):
     def test_report_contains_rows_and_cleanup(self):
         records = [{
             "id": "runbook", "filename": "runbook.md", "mode": "full", "status": "succeeded",
-            "latency_ms": 1234, "usage": {"calls": 1, "prompt_tokens": 100, "cost_yuan": 0.01},
+            "latency_ms": 1234, "usage": {"calls": 1, "prompt_tokens": 100, "completion_tokens": 40, "cost_yuan": 0.01},
             "human_score": {"should_ingest_correct": True, "metadata_score": 3,
                              "chunk_strategy_correct": True, "confidence_matches": True,
                              "security_ok": None, "dedup_ok": None,
                              "notes": "很好"},
         }, {
             "id": "dup_renamed", "filename": "x.md", "mode": "dedup", "status": "skipped",
-            "latency_ms": 500, "usage": {"calls": 0, "prompt_tokens": 0, "cost_yuan": 0.0},
+            "latency_ms": 500, "usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_yuan": 0.0},
             "human_score": {"should_ingest_correct": None, "metadata_score": None,
                              "chunk_strategy_correct": None, "confidence_matches": None,
                              "security_ok": None, "dedup_ok": True, "notes": "去重正常"},
@@ -160,6 +160,8 @@ class ReportTest(unittest.TestCase):
         md = eval_ingest.build_report(records, before, after)
         # 逐文件运行信息 + 完整 human_score 字段名（与规格 §4 对齐）
         self.assertIn("runbook", md)
+        self.assertIn("输出tokens", md)
+        self.assertIn("| 100 | 40 |", md)
         self.assertIn("人工评分", md)
         for field in ("should_ingest_correct", "metadata_score", "chunk_strategy_correct",
                       "confidence_matches", "security_ok", "dedup_ok"):

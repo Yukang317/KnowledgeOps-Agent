@@ -46,6 +46,7 @@ def build_ingest_graph(checkpointer=_DEFAULT_CHECKPOINTER) -> CompiledStateGraph
     graph.add_node("intake", nodes.intake_node)
     graph.add_node("analyze", nodes.analyze_node)
     graph.add_node("dedup", nodes.dedup_node)       # 切 2：重复/同名/新文档判断，重复时 goto END
+    graph.add_node("survey", nodes.survey_node)     # #29：短文档全文 / 长文档 Map-Reduce 导读
     graph.add_node("propose", nodes.propose_node)
     graph.add_node("hitl_1", nodes.hitl_1_node)     # 内部 interrupt 挂起，等人工确认 #1
     graph.add_node("apply", nodes.apply_node)
@@ -58,7 +59,8 @@ def build_ingest_graph(checkpointer=_DEFAULT_CHECKPOINTER) -> CompiledStateGraph
     graph.add_edge(START, "intake")     # 首次 invoke 从 intake 开始
     graph.add_edge("intake", "analyze") # intake 完固定去 analyze
     graph.add_edge("analyze", "dedup")  # 切 2：analyze 算完 content_hash 先去 dedup
-    # 注意：dedup 后面没有固定边，它返回 Command(goto="propose"/END) 自己选
+    # 注意：dedup 后面没有固定边，它返回 Command(goto="survey"/END) 自己选（#29）
+    graph.add_edge("survey", "propose")  # survey 准备好材料后固定去 propose
     graph.add_edge("propose", "hitl_1")
     # 注意：hitl_1 后面没有固定边，它返回 Command(goto="apply"/"cleanup") 自己选
     graph.add_edge("apply", "hitl_2")   # hitl_1 选 ok 后进入 apply，随后固定去 hitl_2

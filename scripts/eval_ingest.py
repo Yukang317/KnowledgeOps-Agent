@@ -190,8 +190,8 @@ def build_report(
         "",
         "## 逐文件运行结果",
         "",
-        "| id | 文件 | 模式 | 状态 | 耗时(ms) | LLM调用 | 输入tokens | 成本(元) |",
-        "|---|---|---|---|---:|---:|---:|---:|",
+        "| id | 文件 | 模式 | 状态 | 耗时(ms) | LLM调用 | 输入tokens | 输出tokens | 成本(元) |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|",
     ]
     scored_meta: list[int] = []
     rows_score: list[str] = []
@@ -201,7 +201,8 @@ def build_report(
         lines.append(
             f"| {r.get('id')} | {r.get('filename')} | {r.get('mode')} | {r.get('status')} "
             f"| {_fmt(r.get('latency_ms'))} | {_fmt(usage.get('calls'))} "
-            f"| {_fmt(usage.get('prompt_tokens'))} | {_fmt(usage.get('cost_yuan'))} |"
+            f"| {_fmt(usage.get('prompt_tokens'))} | {_fmt(usage.get('completion_tokens'))} "
+            f"| {_fmt(usage.get('cost_yuan'))} |"
         )
         hs = r.get("human_score") or {}
         meta = hs.get("metadata_score")
