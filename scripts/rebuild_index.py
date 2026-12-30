@@ -65,7 +65,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from db import list_documents
+from db import list_documents, update_document_chunk_counts
 from rag.indexer import DocumentIndexer
 from rag.storage.minio_client import MinioClient
 from rag.storage.vector_store import MilvusVectorStore
@@ -266,7 +266,8 @@ def rebuild_all(
         # dry-run 只把「会重建哪些文档」打出来，不连 Milvus/MinIO，也不删任何数据
         print(f"\n[dry_run] 将重建 {total} 个文档：")
         for i, doc in enumerate(docs, 1):
-            print(f" [{i}/{total}] {doc['filename']}  ({doc['object_key']})")
+            # flush=True：每行立刻刷出到终端；`| tee` 时 stdout 默认按块缓冲，不刷会憋到结束才显示
+            print(f" [{i}/{total}] {doc['filename']}  ({doc['object_key']})", flush=True)
         # 返回统一结构的汇总；succeeded=0 表示还没开始真正建文档
         return {
             "total": total,
@@ -274,6 +275,8 @@ def rebuild_all(
             "failed": 0,
             "elapsed_sec": 0.0,
             "failures": [],
+            "ledger_failed": 0,
+            "ledger_failures": [],
         }
     
     # 语法：创建实例；这两行会很重（连 Milvus、连 MinIO、初始化 embedding），必须在循环外只做一次
@@ -285,12 +288,33 @@ def rebuild_all(
 
     results = []
     for i, doc in enumerate(docs, 1):
-        # 每个文档单独try和重建
+        # 每个文档单独try和重建。 r 是rebuild_one() 返回的字典
         r = rebuild_one(indexer, minio, doc)
         mark = "OK" if r["ok"] else "FAIL"
-        detail = "" if r["ok"] else f" {r['error']}"
+        # 成功时打印这篇的父子块数（此刻值例：父块 8 / 子块 35），便于与 PG 台账对账；
+        # 失败时打印错误原因，方便直接复制去排查
+        detail = (
+            f" 父块={r['parent_count']} 子块={r['child_count']}"
+            if r["ok"]
+            else f" {r['error']}"
+        )
         # 输出进度，防止用户认为卡死按 ctrl + c，那样会停在「删完了只建一半」的最糟状态
-        print(f" [{i}/{total}] {doc['filename']} -> {mark}{detail}")
+        # flush=True：配合 `| tee` 时让每篇结果实时落盘，而不是等进程结束才一次性刷出
+        print(f" [{i}/{total}] {doc['filename']} -> {mark}{detail}", flush=True)
+        # 重建成功后把实际父子块数回写 PG 台账，避免台账停留在 7 月旧切法的数字；
+        # 回写失败只单独记账（ledger_failures），不改变这篇向量已重建成功的事实
+        if r["ok"]:
+            try:
+                # 方法在 db.py
+                affected = update_document_chunk_counts(
+                    r["object_key"], r["parent_count"], r["child_count"]
+                )
+                if affected != 1:
+                    # 0 表示台账里找不到这个 object_key，需要人工核查
+                    raise RuntimeError(f"PG 台账受影响行数为 {affected}")
+            except Exception as exc:
+                logger.error("回写台账块数失败 %s: %s", r["object_key"], exc)
+                r["ledger_error"] = str(exc)
         results.append(r)
     
     # 全部建完再刷一次盘，确保新向量落盘
@@ -298,12 +322,16 @@ def rebuild_all(
 
     # 此刻值例：1 个失败 → [{"object_key": "...", "ok": False, "error": "..."}]
     failures = [r for r in results if not r["ok"]]
+    # 向量重建成功但 PG 台账回写失败的行；与 failures 分开统计，方便定位问题在哪一边
+    ledger_failures = [r for r in results if r["ok"] and r.get("ledger_error")]
     return {
         "total": total,
         "succeeded": total - len(failures),
         "failed": len(failures),
         "elapsed_sec": round(time.time() - started, 1),
         "failures": failures,
+        "ledger_failed": len(ledger_failures),
+        "ledger_failures": ledger_failures,
     }
 
 
@@ -336,6 +364,10 @@ def main() -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    # httpx 默认每个请求打一条 INFO（检索/模型调用频繁），重建时会把进度刷没；
+    # 调到 WARNING 只留真正的异常，减少屏幕噪声。
+    # .setLevel(logging.WARNING)只输出 WARNING 及以上级别的日志，不再刷 INFO 请求行
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     # 先读台账：--only 时只拿一个文档；此刻值例：66 条或 1 条
     docs = list_source_documents(args.only)
@@ -363,9 +395,13 @@ def main() -> int:
     # 把每个失败文档和原因单独打出来，方便复制去排查
     for f in summary["failures"]:
         print(f"  失败：{f['object_key']}  {f['error']}")
+    # 向量重建成功但 PG 台账块数回写失败的文档
+    ledger_failures = summary.get("ledger_failures", [])
+    for f in ledger_failures:
+        print(f"  台账回写失败：{f['object_key']}  {f.get('ledger_error')}")
 
-    # 退出码 1 表示有文档失败，cron 看到 1 要告警
-    return 1 if summary["failed"] else 0
+    # 退出码 1 表示有文档失败或台账回写失败，cron 看到 1 要告警
+    return 1 if (summary["failed"] or summary.get("ledger_failed")) else 0
 
 
 if __name__ == "__main__":
