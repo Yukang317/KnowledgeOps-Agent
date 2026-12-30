@@ -1,0 +1,562 @@
+[
+  {
+    "序号": 1,
+    "问题": "使用 pymilvus 创建 MilvusClient 时，为什么要用 uri 参数而不是分别传入 host 和 port？",
+    "参考答案": "因为 pymilvus 不接受分立的 host/port 参数，其 API 使用 uri 参数，所以改为 MilvusClient(uri=f\"http://{host}:{port}\") 的写法，该问题已修复。",
+    "参考上下文": [
+      "t=..., port=...)` — pymilvus 不接受分立的 host/port | pymilvus API 用 `uri` 参数 | 改为 `MilvusClient(uri=f\"http://{host}:{port}\")` ✅ 已修复 || 3 | 最初用 `Config.MILVUS_DB_NAME` 但 Config 里没有这个属性 | 新增配置项 | 在 config.py 新增了 `MILVUS_DB_NAME` ✅ 已修复 |  \n---## 四、协作模式评估  \n本次用 **Mode E（骨架式教学开发）** — Step 1 骨架生成 + Step 2 第一个函数教学。  \n**好的地方**：\n- 用户提出了很好的概念性问题（IVF_FLAT vs 其他检索机制的关系），说明在真正思考架构\n- `__init__` 实现基本正确，理解了参数默认值模式和 uri 写法  \n**需要调整**：\n- 本次只推进了 1/14 个函数（__init__），速度较慢。后续可以尝试一次教 2 个简单函数\n- 用户时间有限（\"百忙之中偷闲\"），每次会话短，需要控制单次教学量  \n---## 五、文件状态  \n| 文件 | 状态 | 说明 |\n|------|------|------|\n| `rag/config.py` | ✅ 小幅修改 | 新增 `MILVUS_DB_NAME` 配置 |\n| `rag/storage/vector_store.py` | 🔄 进行中 | 骨架已生成（14 方法），`__init__` 已实现（有 1 个小 bug），剩余 13 个方法待教学 |  \n---## 六、下一步  \n继续 Step 4 剩余 13 个函数的 Mode E 教学，下一个函数：**`_build_parent_schema`**（构建 Milvus Schema）。  \n注意事项：\n- 先修 `__init__` 的 bug：`self.client._init_collections()` → `self._init_collections()`\n- `_build_parent_schema` 和 `_build_child_schema` 结构相似，可以一次教两个\n- 当前 Milvus 未启动，schema 构建函数可以先写代码但不能跑测试"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_VectorStore骨架_ModeE.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260605_阶段5_VectorStore骨架_ModeE.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_VectorStore骨架_ModeE.md_parent_2",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 2,
+    "问题": "agent/trace.py 中的语义化打点包含哪五个具体的追踪函数？",
+    "参考答案": "语义化打点共有 5 个函数，分别是 trace_run_start、trace_run_decision、trace_bound_check、trace_tool_execute 和 trace_run_end。",
+    "参考上下文": [
+      "# 阶段 6.3 — H2 trace.py 逐行深度答疑  \n**日期**：2026-06-23\n**模式**：深度答疑（trace.py 13 个代码疑问 + 6 个追问）\n**内容**：对 `agent/trace.py` 文件逐行讲解，覆盖 Python 语法点（context manager、yield、dataclass、装饰器、JSONL）和设计模式（双层追踪、语义化打点、请求上下文传播）  \n---## 〇、做了什么 & 为什么  \n**当前位置**：阶段 6.3 H2。`trace.py` 已经写好了（文件完整、所有函数定义完毕），但**还没有接入 `main_graph.py`**——调用逻辑存在于 `_ref_main_graph.py` 参考文件里，等待后续集成到生产代码中。  \n**本次完成**：逐行讲解 `trace.py` 全部内容，解答 19 个问题。## 用户理解程度推断  \n根据问答对话推断当前理解层级（用于后续教学参考）：  \n| 层级 | 概念 | 理解程度 |\n|------|------|---------|\n| ✅ 已掌握 | 字符串切片、`open()` 文件模式、`Path.mkdir()`、`__file__` 魔术变量 | 听完解释立刻懂了 |\n| ✅ 已掌握 | `*` 强制关键字参数、`**kwargs` 收集参数 | 听一遍就通了 |\n| 🟡 学习中 | dataclass `field(default_factory=)` | 理解了\"可变默认值陷阱\"，但 dataclass 整体还需练习 |\n| 🟡 学习中 | `json.dumps(asdict(...))` 序列化流程 | 概念懂了，但 dataclass ↔ dict ↔ JSON 的转换链还需在实践中巩固 |\n| 🔴 初接触 | `@contextmanager` 装饰器 + `yield` 暂停恢复 | 需要两轮讲解 + 底层模拟才初步理解 |\n| 🔴 初接触 | 语义化打点的分层设计思想 | 需要两轮讲解 + 具体类比才通 || 🔴 初接触 | 语义化打点的分层设计思想 | 需要两轮讲解 + 具体类比才通 |\n| 🔴 初接触 | `grep` + `jq` 命令行 JSON 处理 | 首次接触，给了一个命令拆解就懂了 |\n| 🔴 新概念 | JSONL 格式（一行一个 JSON，非 JSON 数组） | 首次接触，需要强调\"追加一行\"的含义 |\n| 🔴 新概念 | LangSmith tracing_context 的作用 | 需要解释 metadata 是\"标签\"，用于 UI 筛选 |  \n**关键信号**：\n- 用户对\"底层原理\"有强烈好奇心（追问\"为什么是yield不是别的\"）\n- 抽象概念需要落到具体代码/数据流才能理解（\"语义化\"这个词本身造成困惑）\n- 函数定义和函数调用的分离已理解（\"等实现了再看\"）  \n---## 一、代码全貌  \n### trace.py 文件结构总览  \n```\ntrace.py（~263 行）\n├── 模块 docstring                    # 双层追踪设计说明 + 数据流\n├── import                            # 含优雅降级 try/except\n├── 路径与开关                       # _PROJECT_ROOT、TRACE_LOG_PATH、is_langsmith_enabled()\n├── 事件模型                         # @dataclass TraceEvent\n├── 核心写入                         # _ensure_log_dir() + log_event()\n├── 语义化打点（5 个函数）           # trace_run_start/route_decision/bound_check/tool_execute/run_end├── Graph 运行上下文                  # @contextmanager agent_trace_context()\n└── 调试辅助                         # read_recent_traces()\n```"
+    ],
+    "来源文档": "dev_log/260623_阶段6.3_H2_trace.py深度答疑.md",
+    "来源路径": "documents/2026/07/dev_log/260623_阶段6.3_H2_trace.py深度答疑.md",
+    "父块ID": "dev_log/260623_阶段6.3_H2_trace.py深度答疑.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 3,
+    "问题": "使用 uv add --index-url 安装 pymilvus 时，为什么 --index-url 指定的清华源不会在下次 uv sync 时生效？",
+    "参考答案": "--index-url 是临时参数，不会写入 pyproject.toml，因此下次在其他机器上执行 uv sync 时不会使用清华源。正确做法是使用 --default-index，或手动在 pyproject.toml 中配置 [[tool.uv.index]]。",
+    "参考上下文": [
+      "ieval/bm25.py` BM25 关键词检索 | 手动加到 pyproject.toml |\n| `sentence-transformers` | `rag/embedding.py` BGE 向量化 | 手动加到 pyproject.toml |### 8.2 解决过程  \n1. `uv add pymilvus --index-url https://pypi.tuna.tsinghua.edu.cn/simple` → 装上了但 index 不持久化到 pyproject.toml\n2. 用户手动在 pyproject.toml 的 `dependencies` 列表中添加 `rank-bm25` 和 `sentence-transformers`\n3. `uv sync` 一次性解析并安装 **138 个包**，包括 `torch`、`transformers`、`scikit-learn`、`pymilvus` 等大型依赖### 8.3 `uv add --index-url` 的坑  \n`--index-url` 是临时参数，不会写入 pyproject.toml。下次 `uv sync` 在其他机器上不会使用清华源。正确做法是用 `--default-index` 或手动在 pyproject.toml 中配置 `[[tool.uv.index]]`。  \n---## 九、Docker 踩坑记录（补充）  \n已在前一个日志 `260610_阶段5_Step13_Docker基础设施.md` 中详细记录，此处列出简要清单：  \n| # | 问题 | 根因 | 修复 |\n|---|------|------|------|\n| 1 | MinIO environment 格式错误 | 写了列表项格式（`- KEY: value`），environment 不支持 | 去掉 `- ` 前缀 |\n| 2 | etcd 镜像 tag 拼写错误 | `:3.5.5` → 应为 `:v3.5.5` | 加 `v` 前缀 |\n| 3 | PG 端口 15432 被占用 | 宿主机旧 PostgreSQL 占用 | 改为 15433 |\n| 4 | PG 密码为空退出 | PG 16 要求非空密码 | 设置为 `postgres` |\n| 5 | etcd command 格式错误 | 混用列表和非列表格式 | 每个参数独立一行 `- ` || 5 | etcd command 格式错误 | 混用列表和非列表格式 | 每个参数独立一行 `- ` |\n| 6 | PG 密码不匹配 | config.py 密码为空但 docker 密码为 `postgres` | 同步 config.py `PG_PASSWORD = \"postgres\"` |  \n---## 十、文件状态  \n| 文件 | 状态 | 说明 |\n|------|------|------|\n| `docker-compose.yml` | ✅ | 4 容器全部 healthy |\n| `rag/config.py` | ✅ | PG_PORT 已同步为 15433，PG_PASSWORD 待确认 |\n| `pyproject.toml` | ✅ | 依赖已补全，`uv sync` 安装 138 个包 |\n| `step23_rag.py` | ⬜ | 待启动验证 |  \n---## 十一、下一步  \n**Step 13 第 5/5 步**：确认 `rag/config.py` 中 `PG_PASSWORD` 与 docker-compose.yml 一致（都是 `\"postgres\"`），然后 `uv run step23_rag.py` 启动 FastAPI 服务，浏览器打开 `http://<ecs_ip>:1000` 测试 RAG 聊天 + 文档管理。  \n**协作模式**：A 模式（运维操作）"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG架构深度学习_依赖管理.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG架构深度学习_依赖管理.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG架构深度学习_依赖管理.md_parent_4",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 4,
+    "问题": "RRF 融合为什么选择文档级融合而放弃 chunk 级融合？",
+    "参考答案": "采用文档级融合，以 doc_id 为键，一个文档的多个 chunk 只保留最佳排名；chunk 级融合不可行，因为 BM25 使用整数型的 chunk_index，而 Vector 使用字符串型的 chunk_id，两者无法匹配。",
+    "参考上下文": [
+      "         + 0.0161 = 0.0161\n│\n▼│\n▼\n排序: python.md(0.0325) > deepseek.md(0.0323) > docker.md(0.0161)\n│\n▼\nreturn 前 top_k 条\n```  \n---## 已覆盖知识点  \n| 函数 | 关键知识点 |\n|------|-----------|\n| `__init__` | k=60 来自 SIGIR 2009 论文实验结论；k 是\"阻尼器\"，越大越民主；k=0 会让第一名垄断 |\n| `_build_rank_map` | enumerate start=1 做 1-based rank；`item.get(field)` 防御缺失字段；`**item` 字典解包注入 rank；O(1) 字典 in 做去重；\"约定优于配置\"——信任输入已排序 |\n| `fuse` | RRF 公式 `Σ 1/(k+rank)`；`set() \\| set()` 取并集；安全取值：`.get()` + 海象运算符 `:=`；text 优先取 vector（语义 chunk 更完整）；doc_name/doc_type 只在 vector 有；循环内初始化累加变量 |\n| `get_stats` | 配合 BM25/Vector 的 get_stats 形成检索链可观测性 |### RRF 为什么优于分数归一化  \n| 方法 | 问题 |\n|------|------|\n| Min-Max 归一化 | 受异常值影响大（一个极端高分把所有其他分数压到接近0） |\n| Softmax | 对分数分布形状敏感（偏态分布结果不稳定） |\n| **RRF（排名法）** | 分布无关；异常值不影响排名；跨系统天然可比 |  \n---## 融合粒度决策  \n采用**文档级融合**（以 doc_id 为键）：  \n| 方案 | 键 | 问题 |\n|------|-----|------|\n| 文档级（选定） | `doc_id` | 一个文档多个 chunk 只保留最佳排名 |\n| chunk 级（不可行） | `chunk_id` | BM25 用 chunk_index（整数），Vector 用 chunk_id（字符串），无法匹配 |  \n---## Bug 复盘  \n### Bug 1: `rrf_score` 累加不重置（fuse 函数）  \n**现象**：每个 doc_id 的 RRF 分数等于前面所有文档分数的累加和\n**根因**：`rrf_score = 0.0` 写在 for 循环外面\n**修复**：移到循环体第一行  \n```python\n# ❌ 错误\nrrf_score = 0.0\nfor doc_id in all_doc_ids:\nrrf_score += 1.0 / (self.k + ...)  # 每次都在累加！\n\n# ✅ 正确\nfor doc_id in all_doc_ids:\nrrf_score = 0.0                     # 每个文档独立\nrrf_score += 1.0 / (self.k + ...)\n```### Bug 2: 排序缺失  \n**现象**：`items[:top_k]` 返回乱序结果\n**根因**：排序代码被漏掉，后面是两行死代码\n**修复**：`items.sort(key=lambda x: x[\"rrf_score\"], reverse=True)`### Bug 3: doc_name/doc_type KeyError  \n**现象**：文档只在 BM25 结果中时，`bm25_rank_map[doc_id][\"doc_name\"]` → KeyError\n**根因**：BM25 结果没有 doc_name/doc_type 字段，fallback 取 BM25 的值报错\n**修复**：`vector_info.get(\"doc_name\") if vector_info else None`### Bug 4: _build_rank_map 缩进错误（用户自主修复前）  \n**现象**：rank_map 永远为空\n**根因**：`rank_map[item_id] = {...}` 缩进在 `if item_id in rank_map: continue` 块内，成为死代码\n**修复**：缩进与 if 对齐  \n---"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_RRF融合_ModeE.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260608_阶段5_RRF融合_ModeE.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_RRF融合_ModeE.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 5,
+    "问题": "在实现 AI 回复逐字显示的流式输出时，为什么选择 SSE 而不是 WebSocket？",
+    "参考答案": "因为 AI 回复是服务器向客户端的单向推送，不需要双向通信；SSE 基于普通 HTTP，实现极简单，浏览器还能自动断线重连，适合 AI 打字效果、股票推送、日志流等场景。WebSocket 是双向协议，需要升级为 ws://，还要处理握手和心跳，更适合聊天、游戏、协作编辑等双向场景。",
+    "参考上下文": [
+      "# 阶段 3 — SSE 流式输出（后端）  \n**日期**：2026-05-31\n**内容**：给 `/chat` 端点加上 SSE 流式输出能力，让 DeepSeek 回复像 ChatGPT 一样逐字显示  \n---## 〇、为什么需要流式输出？  \n现在的 `/chat` 端点流程：  \n```\n用户发消息 → 服务器调 DeepSeek → 等 3~5 秒 → 完整回复一次性返回 → 前端一次性显示\n```  \n用户看到的是：点了发送 → \"思考中...\" 等几秒 → 突然冒出一大段文字。  \n流式输出的目标：  \n```\n用户发消息 → 服务器调 DeepSeek(stream=True) → 每生成1-2个字就立刻发给前端 → 前端逐字显示\n```  \n用户体验从\"等半天突然出现\"变成\"实时打字效果\"。  \n---## 一、核心概念：SSE（Server-Sent Events）  \n### 1.1 SSE 是什么？  \nSSE 是一种**服务器向客户端单向推送数据**的 HTTP 协议。它的本质是：  \n> 服务器不关连接，每隔一小段时间就往客户端发一行数据，直到全部发完才关。  \n类比：不是\"写一封长邮件一次发出去\"，而是\"开着电话免提，边说边让对方听到\"。### 1.2 SSE 的数据格式  \n极简——每行以 `data: ` 开头，后面跟 JSON，结尾用两个换行 `\\n\\n`：  \n```\ndata: {\"content\":\"你好\",\"finished\":false}\\n\\n\ndata: {\"content\":\"，我\",\"finished\":false}\\n\\n\ndata: {\"content\":\"是AI\",\"finished\":false}\\n\\n\ndata: {\"content\":\"\",\"finished\":true}\\n\\n\n```  \n前端读到 `finished: true` 就知道流结束了。### 1.3 SSE vs WebSocket  \n| | SSE | WebSocket |\n|------|-----|-----------|\n| 方向 | 服务器 → 客户端（单向） | 双向 |\n| 协议 | 普通 HTTP | 升级为 ws:// |\n| 复杂度 | 极简单 | 需要握手、心跳 |\n| 断线重连 | 浏览器自动 | 需要自己写 |\n| 适用场景 | **AI 打字效果**、股票推送、日志流 | 聊天、游戏、协作编辑 |  \n**我们就用 SSE**——AI 回复是单向的（服务器生成文字推给用户），不需要双向。  \n---## 二、核心概念：Python 异步生成器  \n### 2.1 回顾：普通生成器（你已经知道的）  \n```python\ndef count_to_3():\nyield 1    # 暂停，返回 1，等下次调用\nyield 2    # 暂停，返回 2\nyield 3    # 暂停，返回 3\n# 函数结束\n\nfor num in count_to_3():\nprint(num)  # 1, 2, 3 —— 一个一个出来，不是一次返回 [1,2,3]\n```  \n**`yield` 不终止函数**——它让函数\"暂停\"，把值返回给调用者，等调用者下次 `next()` 时从暂停点继续。### 2.2 异步生成器 = 生成器 + await  \n```python\nasync def stream_from_deepseek():\nstream = client.chat.completions.create(stream=True)  # 返回迭代器\nfor chunk in stream:                                 # 逐块读取\nif chunk.choices[0].delta.content:\nyield chunk.choices[0].delta.content         # 逐块发送\nawait asyncio.sleep(0.01)                    # 让出控制权\n```  \n关键区别：\n- **`def`** → **`async def`**：这个函数内部可以用 `await`\n- **`for chunk in stream`**：OpenAI SDK 的 `stream=True` 返回一个可迭代对象，每次迭代拿到一个 token- **`yield`**：把当前 chunk 发送给调用者（FastAPI），然后暂停等下次迭代\n- **`await asyncio.sleep(0.01)`**：让出 CPU 控制权，允许其他协程跑——好习惯"
+    ],
+    "来源文档": "dev_log/202605_rag前/260531_阶段3_SSE流式输出.md",
+    "来源路径": "documents/2026/07/dev_log/202605_rag前/260531_阶段3_SSE流式输出.md",
+    "父块ID": "dev_log/202605_rag前/260531_阶段3_SSE流式输出.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 6,
+    "问题": "聊天 Agent Graph 在修复前为什么会于 result_synthesis 阶段崩溃并导致前端只收到 error 事件？",
+    "参考答案": "修复前 load_context 返回的是 list[dict]，经 add_messages 转成 [HumanMessage, AIMessage] 消息对象，但 result_synthesis 仍用 msg[\"role\"] 取值，触发“'HumanMessage' object is not subscriptable”异常。异常被记录为 trace_run_end(error) 并重新抛出，SSE 只产出 error 事件，前端拿不到 content 事件。",
+    "参考上下文": [
+      "c43b4', '我的沟通偏好是什么')\nprint(reply)\n\"\n# ✅ 5.7s 成功返回\n# 你的沟通偏好：\n# - **喜欢小步教学**，不说废话，直接上手\n# - **讨厌说教和啰嗦**\n# - 你叫 **Yukang**\n```  \n---## 四、讲解修复原理 — 为什么改了那两个文件就恢复正常了？  \n修复前后走的是**两条完全不同的 SSE 数据流路径**：  \n```\n修复前 ❌（错误路径）：\n前端 → POST /chat/graph → StreamingResponse\n→ generate_graph_stream_response()\n→ await future (run_graph 在线程池里跑)\n→ load_context: list[dict] → add_messages 转成 [HumanMessage, AIMessage]\n→ intent_route → tool_execute ✅\n→ result_synthesis: msg[\"role\"] → 💥 'HumanMessage' object is not subscriptable\n→ 异常抛出 → _invoke_with_trace 记录 trace_run_end(error=...) → re-raise\n→ await future 收到异常 → try-except 捕获→ await future 收到异常 → try-except 捕获\n→ yield {\"error\": \"Agent Graph 处理出错：...\", \"finished\": true}  ← 只有 error 事件！\n→ 前端收到 error SSE → data.error 为真 → throw → catch 块\n→ 理论上应显示 \"网络错误：...\"，但实际显示\"思考中\"（前端 bug，待修）修复后 ✅（成功路径）：\n前端 → POST /chat/graph → StreamingResponse\n→ generate_graph_stream_response()\n→ await future (run_graph 在线程池里跑)\n→ load_context: 源头转成 [HumanMessage, AIMessage] ← 类型一致\n→ ... → result_synthesis: isinstance(msg, HumanMessage) ✅\n→ LLM 生成回复 → {FINAL_RESPONSE: \"你的沟通偏好：...\"}\n→ await future 拿到回复文本\n→ yield {\"content\": \"你的沟通偏好：...\", \"finished\": false}  ← content 事件！\n→ yield {\"content\": \"\", \"finished\": true}                     ← 结束事件\n→ 前端: data.content !== undefined → accumulated += data.content→ 前端: data.content !== undefined → accumulated += data.content\n→ bubble.innerHTML = renderMarkdown(accumulated) → ✅ 正常显示\n```  \n**一句话总结**：修复前 `run_graph` 在 `result_synthesis` 崩溃，SSE 只产出 error 事件；修复后 `run_graph` 成功完成，SSE 产出 content 事件，前端正常渲染。  \n---## 五、MEMORY.md dedup 逻辑 — 对话知识点笔记  \n以下知识点来自本次会话早期对 `memory_update.py` 中 `_dedup_bullets` 函数的学习讨论。"
+    ],
+    "来源文档": "dev_log/260628_阶段7.0_bug根因分析与修复.md",
+    "来源路径": "documents/2026/07/dev_log/260628_阶段7.0_bug根因分析与修复.md",
+    "父块ID": "dev_log/260628_阶段7.0_bug根因分析与修复.md_parent_2",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 7,
+    "问题": "阶段 6.2 建立的集成快照机制最终决定备份哪些文件，理由是什么？",
+    "参考答案": "最终决定只备份 app.py，去掉额外文件参数。原因是 agent/、前端、RAG 等已由 Git 管理，快照只作为集成里程碑的入口副本，避免占用磁盘空间。",
+    "参考上下文": [
+      "# 阶段 6.2 — P1 验收 + app.py 重命名 + 集成快照机制  \n**日期**：2026-06-21\n**模式**：Mode F 验收 + A 模式（基础设施直接实现）\n**内容**：P1 `/chat/graph` 验收通过；主入口 `step23_rag.py` → `app.py`；建立并精简集成快照机制（只备份 app.py）  \n---## 〇、做了什么 & 为什么  \n### 背景  \nP1 任务是在 `step23_rag.py` 新增 `/chat/graph` 端点，让前端聊天走 Agent Graph 全链路（含 `memory_update`）。用户对照 `_ref_` 参考文件完成实现后提交验收。### 本次完成了什么  \n1. **P1 验收通过**——后端 4 处插入、前端智能开关、SSE 伪流式全部正确\n2. **循环导入修复确认**——`rag_search.py` 惰性 import 打破 `app ↔ agent.tools` 环\n3. **P1.1 决策：不做**——用户认为关键词硬路由（「我的偏好/画像/记忆」）太僵硬，拒绝实现\n4. **主入口重命名**——`step23_rag.py` → `app.py`，旧文件保留 12 行兼容壳\n5. **集成快照机制**——`scripts/snapshot.py` + `backups/snapshots/` + `manifest.json`\n6. **快照精简**——初版误备份 15 个文件，改为只存 `app.py`；清理首个快照；文档同步### 为什么重命名 + 快照  \n- `step23_rag` 是阶段 5 教学命名，阶段 6 已接入 Agent + 记忆，名字过时\n- 项目根目录只保留**最新可运行版本**（`app.py`），历史版本进快照目录\n- 每次功能集成完跑一条命令备份，比 git 更直观（尤其 solo 项目、大文件 diff 难看时）\n- **只备份 app.py**：agent/、前端、RAG 等用 Git 管，避免快照占磁盘  \n---## 一、P1 验收结论  \n### 后端 `step23_rag.py`（现已为 `app.py`）  \n| 检查项 | 结果 |\n|--------|------|\n| `from agent.main_graph import run_graph` | ✅ |\n| `GraphChatRequest` / `GraphChatResponse` | ✅ |\n| `generate_graph_stream_response` + `run_in_executor` | ✅ |\n| `POST /chat/graph` 流式/非流式 | ✅ |\n| 端点内不重复 `save_message` | ✅ |### 前端 `static/index.html`  \n| 检查项 | 结果 |\n|--------|------|\n| 🧠 智能开关 + `useAgent = true` | ✅ |\n| endpoint 路由逻辑 | ✅ |### 浏览器实测遗留问题（非 P1 bug）  \n会话二问「我的沟通偏好是什么？」时，Agent 回复「知识库没有记录」——根因是路由器误判为 `use_tool → rag_search`，搜 Milvus 而非读 `MEMORY.md`。用户明确拒绝 P1.1 关键词硬路由优化。  \n---## 二、架构决策  \n### 决策 1：主入口命名  \n| 选项 | 结论 |\n|------|------|\n| 继续 `step23_rag.py` | ❌ 阶段命名过时 |\n| 每次阶段改文件名 | ❌ import 链、文档、启动命令全要改 |\n| **`app.py` 稳定名 + 快照存历史** | ✅ 采用 |### 决策 2：P1.1 记忆路由  \n用户原话：「用户正常使用不会故意显露偏好/画像/记忆类问题，优化完全没必要。」  \n结论：**不做**关键词硬路由。后续若需优化，应从 `result_synthesis` prompt 或路由器语义理解入手，而非规则匹配。### 决策 3：快照 vs Git  \n- Git：版本控制、diff、协作\n- 快照：集成里程碑的 **app.py 副本**，恢复直观、不依赖 git 知识\n- 两者互补，快照不替代 git### 决策 4：快照备份范围  \n| 选项 | 结论 |\n|------|------|\n| 默认备份 15 个文件（agent/、前端、MEMORY 等） | ❌ 占磁盘，不符合「里程碑入口」初衷 |\n| **只存 `app.py`** | ✅ 采用；去掉 `-f` 额外文件参数 |  \n---"
+    ],
+    "来源文档": "dev_log/260621_阶段6.2_P1验收与集成快照机制.md",
+    "来源路径": "documents/2026/07/dev_log/260621_阶段6.2_P1验收与集成快照机制.md",
+    "父块ID": "dev_log/260621_阶段6.2_P1验收与集成快照机制.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 8,
+    "问题": "RAG 系统的文档摄入双管道如何按文档类型分流，TXT 文件的降级分块器使用什么分隔符？",
+    "参考答案": "PDF/MD 文件走 MarkdownNodeParser 做语义分块，TXT 文件走 RecursiveCharacterTextSplitter 做递归分块。TXT 降级分块器使用的分隔符为 [\"\\n\\n\",\"\\n\",\"。\",\".\"]。",
+    "参考上下文": [
+      "PG→跳过/更新/新增\"三步判断 |\n| backfill 模式 | 无 | 一行命令从 MinIO 全量恢复索引（Milvus 挂了不用重新上传文件） |\n| full-refresh 模式 | 无 | 换 Embedding 模型后一键重建全部向量 |#### ④ 文档摄入双管道（text vs markdown）→ 融入 [5.2](#52-文档切分器--ragchunkerpy) 设计  \n**来源**：llamaindex-RAG-repo `core/ingestion.py` 的 `text_pipeline` + `markdown_pipeline`  \n| 补充内容 | 原方案缺失 | 改进后 |\n|---------|-----------|--------|\n| 按文档类型分流 | 所有文件走同一套分块 | PDF/MD → `MarkdownNodeParser` 语义分块；TXT → `RecursiveCharacterTextSplitter` 递归分块 |\n| TitleExtractor | 无 | Markdown 管道自动提取 H1-H6 标题，提升 chunk 的结构化程度 |\n| 降级策略 | 只说\"段落边界回退\" | 明确用 `RecursiveCharacterTextSplitter(separators=[\"\\n\\n\",\"\\n\",\"。\",\".\"])` 做 TXT 降级分块器 |  \n---### 11.2 🟡 P1 — 知识扩展（7 项，阶段 6 候选）  \n以下实践在阶段 5 不做代码实现，但写入方案作为知识储备和面试素材。#### 11.2.1 日志系统 — `rag/logger.py`（阶段 6）  \n**来源**：llamaindex-RAG-repo `utils/logger.py`  \n```python\n# 每个模块独立 logger，同时输出控制台 + 文件\ndef setup_logger(name: str) -> logging.Logger:\nlogger = logging.getLogger(name)\n# 控制台 handler\n# 文件 handler：logs/{name}.log\n# 格式：时间 - 模块名 - 级别 - 消息# 各模块使用\n# rag/embedding.py:    logger = setup_logger(\"embedding\")\n# rag/vector_store.py: logger = setup_logger(\"vector_store\")\n# rag/rag_service.py:  logger = setup_logger(\"rag_service\")\n```  \n**设计要点**：\n- 每个模块独立 logger，排查问题时能快速定位是解析出错、向量化出错还是检索出错\n- 同时输出控制台（开发调试）+ 文件（生产排查）\n- 对同名 logger 做 handlers 去重，避免重复输出#### 11.2.2 RecursiveCharacterTextSplitter 降级分块器 — `rag/chunker/recursive_splitter.py`（阶段 6）  \n**来源**：mildoc `simple_object_parser.py` 的 `RecursiveCharacterTextSplitter(chunk_size=2048, chunk_overlap=128)`  \n当前方案主打语义分块（`MarkdownNodeParser`），但纯文本文件（TXT、代码文件）没有 Markdown 标题结构。`RecursiveCharacterTextSplitter` 按优先级递归切分：  \n```\nseparators = [\"\\n\\n\", \"\\n\", \"。\", \".\", \" \", \"\"]\n↑ 段落  ↑ 换行 ↑ 中文句号 ↑ 英文句号 ↑ 空格 ↑ 字符\n优先级高 ←······························→ 优先级低\n```优先级高 ←······························→ 优先级低\n```  \n**与语义分块的关系**：互补而非替代。`semantic_splitter.py` 处理有结构文档（MD/PDF），`recursive_splitter.py` 处理无结构纯文本。"
+    ],
+    "来源文档": "docs/阶段5技术方案.md",
+    "来源路径": "documents/2026/07/docs/阶段5技术方案.md",
+    "父块ID": "docs/阶段5技术方案.md_parent_17",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 9,
+    "问题": "L2归一化对向量的模长和方向分别有什么影响，它的目的是什么？",
+    "参考答案": "L2归一化会把向量除以自身的L2模长，使所有向量都落在单位超球面上，长度统一为1。归一化的目的是消除径向（模长）信息的干扰，让后续相似度比较只关注向量方向所代表的语义信息。",
+    "参考上下文": [
+      "# 阶段5_向量检索核心概念_L2归一化与IVF索引  \n> **日期**: 2026-06-05\n> **主题**: L2归一化本质、IVF索引机制、余弦相似度选择原理\n> **关联模块**: `rag/storage/vector_store.py`  \n---## 📌 重点内容  \n### 一、L2归一化的本质：从模长到角度  \n#### 核心概念  \n**✅ 完全正确的理解**：\n- **模长** = 向量的长度（欧几里得范数）\n- **归一化后** = 所有向量落在单位超球面上，只看\"角度\"（方向）\n- **目的** = 消除径向信息干扰，保留语义方向#### 数学表达  \n对于一个n维向量 `v = [v₁, v₂, ..., vₙ]`：  \n```python\n# L2模长计算\n||v|| = √(v₁² + v₂² + ... + vₙ²)\n\n# L2归一化\nv_normalized = v / ||v|| = [v₁/||v||, v₂/||v||, ..., vₙ/||v||]\n\n# 归一化后特性\n||v_normalized|| = 1  # 所有向量长度为1\n```#### 为什么需要归一化？  \n1. **维度相同 ≠ 模长相同**\n- 嵌入向量都是768维或1024维（维度固定）\n- 但不同文本生成的向量模长差异可能很大\n- 示例：\n```\n向量A: [0.1, 0.2, 0.3] → 模长 ≈ 0.374\n向量B: [1.0, 2.0, 3.0] → 模长 ≈ 3.742\n（相差10倍！）\n```  \n2. **模长差异的来源**\n- 文本长度影响（长文档 vs 短查询）\n- 语义强度差异\n- 模型内部激活幅度波动\n- 词汇密度不同  \n3. **归一化的效果**\n- 将所有向量约束到单位超球面\n- 后续聚类、索引、检索更规整高效\n- 相似度比较只关注方向（语义），忽略长度  \n---### 二、IVF索引与其他方法的对比  \n#### 主流向量索引方法对比  \n| 方法 | 原理 | 优点 | 缺点 | 适用场景 |\n|------|------|------|------|----------|\n| **暴力搜索 (Flat)** | 逐一计算所有向量距离 | 100%准确 | O(N) 太慢 | 小规模数据 (<10K) |\n| **IVF** | K-means聚类分桶，粗筛+精排 | 速度快，内存适中 | 准确性略低于暴力 | 亿级以下数据 |\n| **HNSW** | 分层可导航小世界图 | 极快，准确率高 | 内存大，构建慢 | 高性能要求 |\n| **PQ** | 乘积量化压缩向量 | 内存极小 | 精度损失较大 | 大规模存储受限 |\n| **LSH** | 局部敏感哈希分桶 | 适合高维二进制 | 召回率不稳定 | 特殊场景 |#### IVF的核心机制  \n**本质**：\"先粗筛，后精排\"策略  \n1. **训练阶段（建索引）**\n```python\n# 执行K-means聚类\n输入: 所有待索引的向量（已归一化）\n输出: k个簇中心（nlist参数，如128个）\n\n# 建立倒排列表\n每个簇 → 记录属于该簇的所有向量ID\n```  \n2. **搜索阶段**\n```python\n# 步骤1: 粗筛\n计算查询向量与所有簇中心的距离\n找到最近的 nprobe 个簇（如8个）\n\n# 步骤2: 精排\n只在这8个簇内的向量列表中精确扫描\n返回Top-K结果\n```#### IVF vs HNSW（Milvus中最常用的两种）  \n| 维度 | IVF | HNSW |\n|------|-----|------|\n| **构建速度** | ✅ 快 | ❌ 慢 |\n| **内存占用** | ✅ 低 | ❌ 高 |\n| **查询速度** | ⚠️ 中等 | ✅ 极快 |\n| **准确率** | ⚠️ 略低 | ✅ 更高 |\n| **适用规模** | 亿级以下 | 千万级以上高性能 |\n| **参数调优** | nlist, nprobe | efConstruction, efSearch |  \n**你的项目选择建议**：\n- Milvus中推荐 `IVF_FLAT + IP（内积）+ L2归一化`\n- 精度和速度的良好平衡\n- IVF_FLAT不压缩向量，精度最高\n- IVF_SQ8做标量量化，内存更小（可选）  \n---"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索核心概念_L2归一化与IVF索引.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索核心概念_L2归一化与IVF索引.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索核心概念_L2归一化与IVF索引.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 10,
+    "问题": "在 Python 的 except 块里只写一个不带异常对象的 raise，会起到什么作用？为什么在处理异常时记完日志后还要写它？",
+    "参考答案": "单独一个 raise 表示重新抛出当前异常，把刚才 except 捕获到的异常原封不动地继续向上抛出。这样可避免异常被吞掉，因为不写 raise 的话异常后被吞掉、代码会继续执行；若后续引用了因调用失败而未赋值的变量，就会触发新的 NameError 掩盖原始异常，增加调试难度。",
+    "参考上下文": [
+      "LLM 调用通常 500ms~10s 量级，毫秒既不太粗糙也不太啰嗦\n- Python 有三个时间函数：`time()`（墙上时钟）、`monotonic()`（单调时钟）、`perf_counter()`（性能计数器，包含 sleep 时间）  \n---### Q2：`raise` 后续啥也没抛出啊？  \n**背景**：`except` 块里写了一个光秃秃的 `raise`，没有跟异常对象。  \n```python\nexcept Exception as e:\ntrace_run_end(...)   # 记日志\nraise                # ← 这个！没跟东西\n```  \n**解答**：`raise` 单独一个词 = **重新抛出当前异常**。它把刚才 `except` 抓到的东西原封不动再往上扔。  \n**类比**：你在公司处理客户投诉——你不是解决问题的人，你只是**记录问题**的人。记完日志（`trace_run_end`），把投诉单原样交给经理（`raise`）。  \n**为什么必须写 `raise`？**  \n如果不写：\n```python\nexcept Exception as e:\ntrace_run_end(...)\n# 没了！异常被吞掉\n# ↓ 代码继续跑\nreturn final_state   # ← final_state 根本没赋值（因为 graph.invoke 炸了）return final_state   # ← final_state 根本没赋值（因为 graph.invoke 炸了）\n#   这里崩 NameError，第二个异常掩盖第一个，调试地狱\n```  \n写了 `raise`：\n```python\nexcept Exception as e:\ntrace_run_end(...)   # 先记日志\nraise                # 再上抛 → 下面 return 永远不会执行\n```  \n---### Q3：同 Q1（略）  \n---### Q4：`trace_run_end()` 每个字段的含义  \n**背景**：`_invoke_with_trace()` 成功路径里调用 `trace_run_end()` 传了 6 个参数。  \n**解答**：  \n```python\ntrace_run_end(\ntrace_id,                                          # ① 本次运行的唯一 ID（16 位 hex）\nsession_id,                                        # ② 会话 ID（= LangGraph thread_id）\nlatency_ms=elapsed_ms,                             # ③ 总耗时（毫秒）\nintent=final_state.get(StateField.INTENT, \"\"),     # ④ LLM 判断的意图\ntarget_tool=final_state.get(StateField.TARGET_TOOL, \"\"),  # ⑤ 实际调用的工具名final_response_preview=final_state.get(StateField.FINAL_RESPONSE, \"\"),  # ⑥ 回复前 200 字\n)\n```  \n| 参数 | 值来源 | 用途 |\n|------|--------|------|\n| `trace_id` | 入口 `new_trace_id()` 生成 | grep 一个 ID 看完整调用链 |\n| `session_id` | 用户传入 | 按会话筛选，看同一用户多轮 |\n| `latency_ms` | `int((time.monotonic() - t0) * 1000)` | 性能分析：哪次慢？平均值？超时？ |\n| `intent` | `final_state.get(...)` | 事后分析路由质量——有没有误判？ |\n| `target_tool` | `final_state.get(...)` | 知道链路走了哪个工具 |\n| `final_response_preview` | 前 200 字截断 | 一眼看出回复质量——空回复？跑题？ || `final_response_preview` | 前 200 字截断 | 一眼看出回复质量——空回复？跑题？ |  \n所有字段有一个共同目的：**事后 grep 日志就能还原一次调用的完整路径**。  \n---"
+    ],
+    "来源文档": "dev_log/260624_阶段6.3_H2_main_graph深度答疑.md",
+    "来源路径": "documents/2026/07/dev_log/260624_阶段6.3_H2_main_graph深度答疑.md",
+    "父块ID": "dev_log/260624_阶段6.3_H2_main_graph深度答疑.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 11,
+    "问题": "在 SQLite 中编写 COALESCE 函数时，as 别名应该放在哪里才不会引发语法错误？",
+    "参考答案": "as title 这样的列别名必须写在 COALESCE 调用的右括号外面，表示给整个 COALESCE(...) 的结果起名。如果把它写进 COALESCE 的括号内，就会报 near \"as\" 的语法错误，而且后面的 COUNT(*)、MAX(...) 也会被当成 COALESCE 的参数。",
+    "参考上下文": [
+      "改 delete_session()   ← DELETE FROM sessions\n6. 加 rename_session()   ← PUT 端点\n```  \n按这个顺序改，每一步都是自包含的，不会出现\"引用了还没定义的函数/表\"的问题。  \n---## 三、⚠️ 踩坑预警  \n### 坑 1：chat.db 已有旧数据  \n如果你的 `chat.db` 已经有一些会话，改完 `init_db()` 后 sessions 表是空的。这不影响功能——`LEFT JOIN` 下 `s.custom_title` 全是 NULL，`COALESCE` 自动用子查询取第一条消息。  \n**验证**：启动服务后，侧边栏应该正常显示所有旧会话。### 坑 2：SQL 里 COALESCE 的拼写  \n是 `COALESCE`，不是 `COALESCE`（只有一个 L）。SQLite 和 PostgreSQL 都是这个拼写。如果写错了，SQLite 报错 `no such function`。### 坑 3：sqlite3 模块每次要 connect + close  \nPython 的 `sqlite3` 不是连接池——每次操作都要 `connect(DB_PATH)` 然后 `.close()`。不要在模块顶部创建全局 connection 对象——多线程访问会炸（SQLite 默认不支持跨线程共享连接）。  \n现在代码里每个函数都是 `connect → 操作 → close` 的模式，保持一致就好。### 坑 4：ON CONFLICT 需要 PRIMARY KEY 或 UNIQUE 约束  \n`sessions` 表的 `session_id` 是 `PRIMARY KEY`，所以 `ON CONFLICT(session_id)` 能识别冲突。如果把建表语句写成 `session_id TEXT` 不加 PRIMARY KEY，UPSERT 会报错。### 坑 5：COALESCE 的括号闭合（真实踩坑 2026-06-01）  \n**现象**：`GET /sessions` 返回 500，终端报 `sqlite3.OperationalError: near \"as\": syntax error`。  \n**根因**：`COUNT(*)` 和 `MAX(...)` 被错误地写在了 `COALESCE(...)` 的括号里头：  \n```sql\n-- ❌ 错误：COALESCE 吃掉了后面所有列\nCOALESCE(\ns.custom_title,\n(SELECT content ...) as title,     -- as title 在 COALESCE 里面 → 语法错误！\nCOUNT(*) as msg_count,             -- 也变成了 COALESCE 的参数\nMAX(m.created_at) as updated_at\n)\nFROM messages m ...-- ✅ 正确：COALESCE 只有两个参数，右括号及时闭合\nCOALESCE(\ns.custom_title,\n(SELECT content ...)\n) as title,                            -- as title 在 COALESCE 外面，是独立的列别名\nCOUNT(*) as msg_count,                 -- 和 COALESCE 平级的独立列\nMAX(m.created_at) as updated_at\nFROM messages m ...\n```  \n**一句话理解**：`COALESCE(a, b)` 是一个函数调用——它的括号只包含参数。`as title` 是给整个 `COALESCE(...)` 结果起别名，必须写在 `COALESCE` 的右括号外面。同理 `COUNT(*)` 和 `MAX(...)` 是 SELECT 的独立列，不能写在 COALESCE 的参数列表里。  \n---"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260601_阶段4_会话重命名_后端.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260601_阶段4_会话重命名_后端.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260601_阶段4_会话重命名_后端.md_parent_4",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 12,
+    "问题": "在 FastAPI 的文档上传接口 POST /api/documents/upload 中，遇到内容相同的重复文件时会如何处理？",
+    "参考答案": "上传接口会通过 MD5 去重，如果摄入管线返回 result[\"status\"] == \"skipped\"，则跳过该文件并直接返回结果。",
+    "参考上下文": [
+      "# 阶段 5 — Step23 FastAPI 集成完成（修改 5/7 ~ 7/7）  \n**日期**：2026-06-10\n**模式**：C 模式（修改 5）+ A 模式（修改 6-7，用户疲劳切换）\n**内容**：完成 step23_rag.py 剩余 3/7 修改——3 个文档端点 + /chat 端点 RAG 分流 + 启动确认  \n---## 〇、做了什么 & 为什么  \n前次会话完成了修改 1-4/7（RAG import + 数据模型 + documents 表 + 懒加载），这次把剩下的 3 个修改全部做完。  \n**step23_rag.py 在整体架构中的位置**：\n```\n用户浏览器 → static/index.html\n→ POST /chat            (聊天，含 RAG 分流)\n→ POST /api/documents/upload  (文档上传)\n→ GET  /api/documents   (文档列表)\n→ DELETE /api/documents/{key} (文档删除)\n→ get_rag_service()     (懒加载，首次 RAG 请求时初始化)\n→ RagService          (检索+生成编排)\n→ DocumentIndexer     (文档摄入编排)\n```  \n---## 一、代码全貌  \n### 1.1 修改 5/7：三个文档端点  \n#### `POST /api/documents/upload`  \n```python\n@app.post(\"/api/documents/upload\")\nasync def upload_document(file: UploadFile = File(...)):\nfile_data = await file.read()                        # 读上传文件的全部字节\n\nindexer = get_indexer()                              # 懒加载 DocumentIndexer\nresult = indexer.index_document(file_data, file.filename)  # 8 步摄入管线\nif result[\"status\"] == \"skipped\":                    # MD5 去重：相同文件跳过\nreturn resultdoc_id = save_document(...)                           # 写 SQLite 元数据\n\nif _rag_service is not None:                          # BM25 增量更新\nvs = _rag_service.vector_retriever.vector_store   # 不 new MilvusVectorStore！\nchild_chunks = vs.client.query(...)\nupdate_bm25_after_uploads(...)                    # → add_chunks 全量重建 IDF\n\nreturn { \"id\": doc_id, ... }                          # 含 DB 自增 ID\n```#### `DELETE /api/documents/{object_key:path}`  \n```python\n@app.delete(\"/api/documents/{object_key:path}\")           # :path 让 object_key 里的 / 不被截断\nasync def delete_document(object_key: str):\n# ① BM25 先删（在 Milvus 删之前查出被删文档的 child_id）\nif _rag_service is not None:\nvs = _rag_service.vector_retriever.vector_store    # 复用，不 new\nchild_chunks = vs.client.query(filter=f'doc_path_name == \"{object_key}\"', ...)\n_rag_service.bm25_index.remove_by_doc_ids(...)     # 过滤 + 重建，比查 Milvus 全量重建更高效"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_Step23_FastAPI集成完成.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260610_阶段5_Step23_FastAPI集成完成.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_Step23_FastAPI集成完成.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 13,
+    "问题": "在 RAG 项目排查中，embedding.py 无法 import 的根因是什么，如何修复？",
+    "参考答案": "根因是 docstring 缩进为 6 个空格而非 4 个空格。修复方式是将缩进改为 4 个空格。",
+    "参考上下文": [
+      "全路径，如 `documents/2026/06/学习笔记.md`。包含年月目录前缀，天然唯一。  \n用 `object_key` 做唯一标识的优点：即使两个用户上传了同名的 `学习笔记.md`，只要上传时间不同（不同月份/目录），就不会冲突。  \n---## 四、踩坑记录  \n### 本次会话踩坑  \n| # | 现象 | 根因 | 修复 |\n|---|------|------|------|\n| 1 | `embedding.py` 无法 import | docstring 缩进 6 空格而非 4 | 改为 4 空格 |\n| 2 | `get_stats()` 报方法不存在 | `Config.get_embedding_model()` 应为 `get_embedding_model_name()` | 修正方法名 |\n| 3 | `get_rag_service()` 永远返回 None | `if _rag_service is None: return _rag_service` 逻辑反了 | 改为 `is not None` |\n| 4 | step23 启动报 ImportError | import 模块路径和类名全写错（`rag.indexer.Indexer` vs `rag.indexer.DocumentIndexer`） | 对照实际代码修正 || 5 | Pydantic 验证失败 | `Basemodel` 拼写错，少了大写 M | 改为 `BaseModel` |\n| 6 | `update_bm25_after_uploads` 调 `update_index()` 不存在 | BM25Index 的方法实际叫 `add_chunks()` | 改为 `add_chunks` |### 历史遗留 Bug（step22_session.py）  \n| # | 现象 | 根因 | 修复 |\n|---|------|------|------|\n| 7 | `GET /sessions` 返回 500 | `list_sessions()` SQL 中 `as title` 附近语法错误 | 待修（不影响当前进度） |  \n---## 五、协作模式评估  \n本次使用 **C 模式**（Claude 出修改方案 + 参考代码，用户动手写），效果良好：  \n- ✅ 用户能独立理解修改方案并动手实现\n- ✅ 代码 Review 环节有价值——用户主动说\"但有点问题吧，你看看\"，说明已经开始培养代码审查意识\n- ⚠️ import 路径和类名匹配是个难点——用户按自己的理解写了模块名（如 `bm25_retriever`），实际文件名不同（`bm25.py`）。这是 Python 项目里\"预期名 vs 实际名\"的常见偏差  \n---## 六、Git 提交记录  \n```\na0cc583 → 478bb8f  main → origin/main\nfeat(rag): 完成路线2知识检索全链路 + RAGAS评估\n\n18 files changed, 5523 insertions(+), 292 deletions(-)\n```  \n---## 七、文件状态  \n| 文件 | 状态 | 说明 |\n|------|------|------|\n| `rag/embedding.py` | ✅ | 缩进 bug 已修复 |\n| `rag/retrieval/vector_retriever.py` | ✅ | 方法名 bug 已修复 |\n| `rag/rag_service.py` | ✅ | 编排层完成 |\n| `rag/evaluate.py` | ✅ | RAGAS 评估完成 |\n| `step23_rag.py` | 🔄 | 改造中，4/7 完成 |  \n---## 八、下一步  \n- **修改 5/7**：新增 `POST /api/documents/upload`、`GET /api/documents`、`DELETE /api/documents/{object_key}` 三个端点\n- **修改 6/7**：扩展 `/chat` 端点支持 `use_rag` 分流\n- **修改 7/7**：启动入口确认  \n**协作模式**：C 模式继续"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG评估收尾_Step23启动.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG评估收尾_Step23启动.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260610_阶段5_RAG评估收尾_Step23启动.md_parent_11",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 14,
+    "问题": "在索引器的 _prepare_chunks_for_milvus 函数中，子块字典相比父块字典多出哪个字段？",
+    "参考答案": "子块字典比父块字典多出一个 child_id 字段，用于标识子块。",
+    "参考上下文": [
+      "hild(parent_dicts, child_dicts)\nself.vector_store.flush()  # 强制刷盘\n\nreturn {\"status\": \"updated\" if is_update else \"new\", ...}\n```### 函数 5：`_prepare_chunks_for_milvus` — 防腐层  \n```python\ndef _prepare_chunks_for_milvus(self, parents, children, parent_vectors,\nchild_vectors, doc_name, doc_path_name,\ndoc_type, doc_md5):\n# 入口校验\nif len(parents) != len(parent_vectors) or len(children) != len(child_vectors):\nraise ValueError(\"向量数量与 chunk 数量不匹配\")\n\nembedding_model = Config.get_embedding_model_name()embedding_model = Config.get_embedding_model_name()\n\n# 父块：zip(chunk, vector) 一一配对\nparent_dicts = []\nfor chunk, vec in zip(parents, parent_vectors):\nparent_dicts.append({\n\"doc_name\": doc_name, \"doc_path_name\": doc_path_name,\n\"doc_type\": doc_type, \"doc_md5\": doc_md5,\n\"embedding_model\": embedding_model,\n\"parent_id\": chunk.parent_id, \"content\": chunk.content,\n\"content_vector\": vec,\n})# 子块：比父块多一个 child_id\nchild_dicts = []\nfor chunk, vec in zip(children, child_vectors):\nchild_dicts.append({\n# ... 同上公共字段 ...\n\"parent_id\": chunk.parent_id,\n\"child_id\": chunk.child_id,  # 子块独有\n\"content\": chunk.content, \"content_vector\": vec,\n})\n\nreturn parent_dicts, child_dicts\n```  \n上游产出 `ParentChunk`/`ChildChunk` dataclass，下游期望 `Dict[str, Any]`。中间夹一层转换，两边各说各的\"方言\"，互不污染。### 函数 6：`delete_document` — 双清  \n```python\ndef delete_document(self, object_key: str) -> Dict[str, int]:\nif not object_key:\nraise ValueError(\"object_key 为空\")\n\nself.minio.delete(object_key)  # 文件不存在时静默忽略\nresult = self.vector_store.delete_by_doc_path(object_key)  # 返回 {parent_deleted, child_deleted}\n\nreturn {\n\"minio_deleted\": 1,\n\"parent_deleted\": result[\"parent_deleted\"],\n\"child_deleted\": result[\"child_deleted\"],\n}\n```  \n只用了 12 行。不是因为它简单，而是 `MinioClient` 和 `MilvusVectorStore` 封装好了底层细节。**好的封装会让编排者很薄。**  \n---## 二、知识要点笔记  \n### 知识点 1：管道模式（Pipeline Pattern）  \n每一步的输出是下一步的输入，像流水线。好处：出问题时精确定位到\"第几步挂了\"，每步抛出的异常就是天然的断点。"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Indexer摄入编排_ModeE.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260607_阶段5_Indexer摄入编排_ModeE.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Indexer摄入编排_ModeE.md_parent_2",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 15,
+    "问题": "在 VectorStore 的 search() 方法中，parent 查询的 filter 表达式为什么无法被 Milvus 解析，修复方式是什么？",
+    "参考答案": "因为 Python 的 str(list) 会产生单引号形式（如 ['a', 'b']），而 Milvus 要求双引号（如 [\"a\", \"b\"]）。修复方式是改用 json.dumps(parent_ids) 生成 filter 表达式。",
+    "参考上下文": [
+      "数据传输\nlimit=1,               # 有一条就够\n)\nreturn len(results) > 0\n```  \n在 child_collection 查（轻量），只需要知道存不存在。用于 backfill_update 的检查逻辑。### `get_indexed_doc_md5s() -> Dict[str, str]`  \n```python\nresults = self.client.query(\ncollection_name=Config.MILVUS_PARENT_COLLECTION,\noutput_fields=[\"doc_path_name\", \"doc_md5\"],\nlimit=1000,  # 当前数据量小，1000 条足够\n)\nreturn {row[\"doc_path_name\"]: row[\"doc_md5\"] for row in results}\n```  \n从 parent 取所有已索引文档的 MD5。用于增量索引时对比：MD5 相同→跳过，不同→更新。### 三个生命周期方法  \n```python\ndef flush(self) -> None:\n# 合并两个集合一次调用\nself.client.flush([Config.MILVUS_PARENT_COLLECTION, Config.MILVUS_CHILD_COLLECTION])\n\ndef load_collection(self) -> None:\nself.client.load_collection(Config.MILVUS_PARENT_COLLECTION)\nself.client.load_collection(Config.MILVUS_CHILD_COLLECTION)def release_collection(self) -> None:\nself.client.release_collection(Config.MILVUS_PARENT_COLLECTION)\nself.client.release_collection(Config.MILVUS_CHILD_COLLECTION)\n```  \n来自 mildoc 的生产实践：\n- `flush`：索引后强制刷盘 → 防止 Milvus 重启丢数据\n- `load_collection`：搜索前加载到内存 → 已加载时重复调用无害\n- `release_collection`：索引用完后释放 → ECS 只有 3.5GB 内存，省 ~200MB  \n---## 二、3 轮审查发现的全部 Bug  \n### 第一轮：原始实现审查  \n| # | Bug 现象 | 根因 | 修复 |\n|---|---------|------|------|\n| 1 | `search()` output_fields 包含 `doc_type` 但 child schema 没这个字段 | 骨架阶段 child schema 漏定义了 `doc_type` | 补充字段 + 更新 output_fields + 返回字典 |\n| 2 | `search()` parent 查询用的 filter 表达式无法被 Milvus 解析 | Python `str(list)` 产生单引号：`['a', 'b']`，Milvus 要求双引号：`[\"a\", \"b\"]` | `json.dumps(parent_ids)` |\n| 3 | `delete_by_doc_path` 先 delete 再 query 计数永远为 0 | Milvus 删除后数据已标记删除，再查同一条件返回空 | 直接取 `delete()` 返回值 `{\"delete_count\": N}` || 4 | `delete_by_doc_path` 返回字符串 `\"0 条\"` 但类型签名是 `Dict[str, int]` | 旧代码用 f-string 拼接 | 返回 `parent_result[\"delete_count\"]` int |\n| 5 | `_create_index_if_not_exists` 有冗余的 `list_indexes()` 调用 | 结果未被使用，`has_index()` 已足够 | 注释掉 |"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260606_阶段5_VectorStore代码审查与修复.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260606_阶段5_VectorStore代码审查与修复.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260606_阶段5_VectorStore代码审查与修复.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 16,
+    "问题": "在阶段 6.3 的 Harness 基础设施规划中，H1 到 H4 分别是什么，其中建议最先做的是哪一项？",
+    "参考答案": "H1 是工具执行加固（check_bound 接入 tool_execute），H2 是请求追踪日志，H3 是回归测试 harness，H4 是路由迭代。其中建议最先做的是 H1，即把 check_bound 接入 tool_execute 作为确定性兜底。",
+    "参考上下文": [
+      "对得上的：  \n> Agent 循环不值钱 → 现在 loop 还没升级\n> 能力扩展 = 写文档 → 工具注册表已就绪\n> 不信任模型，确定性兜底 → `bound.py` 还没接入\n> 文件记忆 > 向量记忆 → MEMORY.md 已跑通  \n---## 二、你为什么会在「下一步」上犹豫  \n我觉得不是能力不够，而是**两条路线的拉力不同**：  \n| 路线                         | 吸引力              | 风险                                    |\n| -------------------------- | ---------------- | ------------------------------------- |\n| **功能线**（灵感引擎、路由微调）         | 有产品感，能立刻看到新能力    | 路由不稳、单轮 loop、没测试 harness → 越做越难 debug |\n| **Harness 线**（约束、观测、测试、循环） | 和 6.1 架构哲学一致，长期稳 | 短期「不炫」，容易觉得在原地踏步                      |P1.5 的记忆问题就是这个矛盾的缩影：**写入 OK，复述时路由误判 `rag_search`**。这不是 MEMORY 坏了，而是 **Harness 还没把「路由决策」管住、也没法稳定复现和回归**。  \n所以你倾向 Harness Engineering，和当前痛点是吻合的。  \n---## 三、建议：阶段 6.3 = Harness 优先，功能后置  \n不建议现在上灵感引擎 Phase 1。它依赖：  \n- 多工具并行 / 多轮编排（while-true loop）\n- 可观测的检索链路（否则发散检索黑盒）\n- 稳定的意图区分（use_tool vs inspire）  \n这三样都还是 Harness 范畴。建议顺序：### 阶段 6.3 — Harness 基础设施（推荐下一步）  \n```\nH1 工具执行加固     → check_bound 接入 tool_execute\nH2 请求追踪日志     → 每次请求记录 intent/tool/latency/error\nH3 回归测试 harness → 用例驱动，覆盖 5~8 条黄金路径\nH4 路由迭代         → 用 H3 的失败用例改 prompt（不是凭感觉调）\n```  \n**H1** 最快、最符合 Harness 哲学：`web_search` 已上线，网络类工具该走 BOUND 了。\n**H2** 解决「浏览器测完不知道为啥错」——结构化 trace，比改 prompt 更有用。\n**H3** 你已有 `test/memory_test260620.py` 雏形，扩成 agent 路径测试套件。\n**H4** 记忆复述误判，用 H3 里固定用例复现，再改 `router.py`，比单独做「路由优化」更稳。### 阶段 6.4 — Loop Engineering（Harness 之后）  \n```\nL1 while-true 多轮工具循环（max_turns 硬限制）\nL2 工具结果观察 → 决定是否继续调用\nL3 预算控制（token / 工具调用次数 / 超时）\n```  \n这时再上灵感引擎才有意义：`inspire` 不再是「选一个搜索工具」，而是「发散检索 → 收敛合成」管线。### 阶段 6.5 — 灵感引擎（功能爆发点）  \n按 `docs/讨论过程/国内/005_灵感引擎-项目架构讨论总结.md` 的 Phase 1/2/3 走，但站在 6.3+6.4 的 Harness 上，不会变成黑盒。  \n---## 四、四条候选路的 Harness 视角重排  \n| 原选项             | Harness 视角        | 建议优先级       |\n| --------------- | ----------------- | ----------- |\n| 路由优化            | H4：测试驱动 prompt 迭代 | 🥈 跟 H3 一起做 |\n| 灵感引擎 Phase 1    | 需要 L1 多轮 loop 先行  | 🥉 延后到 6.5  |\n| check_bound 接入  | H1：确定性兜底          | 🥇 **最先做**  |\n| P3 docstring 清理 | 低价值               | 随时顺手        |  \n---"
+    ],
+    "来源文档": "dev_log/260622_6.3阶段讨论.md",
+    "来源路径": "documents/2026/07/dev_log/260622_6.3阶段讨论.md",
+    "父块ID": "dev_log/260622_6.3阶段讨论.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 17,
+    "问题": "BM25Index 的 add_chunks 为什么必须全量重建索引，而不能真正增量添加？",
+    "参考答案": "因为 BM25 没有真正的增量更新能力，其 IDF 依赖全量语料库，所以新增 chunk 后必须重建整个索引。适用场景是用户第 3 天新上传文件时，无需从数据库重读旧数据即可追加。",
+    "参考上下文": [
+      "|\n| `doc_ids` | 文档标识列表 | `chunk_index → 文件路径`（标注来源） |  \n**关键认知**：`_bm25_model` 不是文档、不是文本，而是一个统计模型——它知道\"每个词在哪些文档里、出现了几次、这个词有多稀有\"。### 已覆盖知识点  \n| 函数 | 关键知识点 |\n|------|-----------|\n| `__init__` | rank_bm25 只负责算法不管分词；corpus 和 doc_ids 是并行数组；`_bm25_model=None` 作为\"未构建\"标记 |\n| `_tokenize` | jieba 精确模式；过滤空格 token（无语义价值、污染 IDF）；英文模式用 `str.split()` 即可 |\n| `build_index` | BM25Okapi 接受 `List[List[str]]`（已分词）；fail-fast 先验证再分词；三个操作必须原子完成 |\n| `search` | `np.argpartition` 部分排序 O(n) → `np.argsort` 对 top_k 排序 O(k log k)；numpy fancy indexing `score[top_indices]`；`[::-1]` 升序转降序；score=0 不过滤（RRF 融合时需要） || `add_chunks` | BM25 没有真正的增量——IDF 依赖全量语料库，必须重建；场景：用户第 3 天新上传文件，不用从 DB 重读旧数据 |\n| `remove_by_doc_ids` | `set()` 做 O(1) 查找（不用 list 的 O(n)）；删除计数必须在 `build_index` 之前算（防御性编程）；全部 chunk 被删时手动清空三个属性（不能调 `build_index([], [])`） |\n| `is_built` | `_bm25_model is not None` 判断（存储对象实例，非布尔值） |\n| `get_stats` | `set(doc_ids)` 去重计算唯一文件数（一个文件切 20 个 chunk 在 doc_ids 里出现 20 次） |### BM25 索引完整生命周期  \n```\nbuild_index（新建）→ search（查询）→ add_chunks（追加）→ search（继续查）\n→ remove_by_doc_ids（删除）→ search（继续查）\n```  \n---## VectorRetriever — 5 个函数全部完成  \n### 架构角色  \n```\n┌── bm25.py ─────→ 关键词匹配结果 ──┐\n用户查询 ──→     │                                     ├──→ RRF 融合 → 重排\n└── vector_retriever.py ──→ 语义匹配结果 ──┘\n\nvector_retriever 内部链路：\nquery → _embed_query() → EmbeddingService.embed() → 1024维向量\n→ vector_store.search() → Milvus ANN 搜索 + 父块回溯\n→ 字段映射（child_id→chunk_id 等） → 统一输出格式\n```### VectorRetriever vs BM25Index 对比  \n| 维度 | BM25Index | VectorRetriever |\n|------|-----------|-----------------|\n| 搜索方式 | 关键词精确匹配 | 向量语义相似 |\n| 优势 | API 名、术语、代码片段 | \"电脑\"≈\"计算机\" 同义表达 |\n| 依赖 | 零外部依赖（纯内存） | EmbeddingService + MilvusVectorStore（依赖注入） |\n| 索引存储 | 内存（重启丢失） | Milvus（持久化） |\n| 增量添加 | 必须全量重建 | 逐条插入（不在此层） |\n| 设计模式 | 自管理（自己 new 对象） | 编排层（薄，只做协调） |"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25_VectorRetriever_检索通道.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25_VectorRetriever_检索通道.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25_VectorRetriever_检索通道.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 18,
+    "问题": "agent/nodes/memory_update.py 目前的实现状态是什么，下一步要做什么？",
+    "参考答案": "agent/nodes/memory_update.py 目前有 6 个函数骨架，Mode E 仍待用户实现。下一步继续 P0，对 MEMORY.md 自动更新进行端到端验证。",
+    "参考上下文": [
+      "rrf_fusion.py` | ✅ | 4 方法全部实现 |\n| `上次会话成果.md` | ✅ | 3 处错误已修正 |\n| `agent/nodes/memory_update.py` | 🔄 | 6 函数骨架（Mode E 待实现） |  \n---## 六、下一步  \n继续 P0：端到端验证 MEMORY.md 自动更新（memory_update.py 6 函数需用户 Mode E 实现）。  \n**注意事项**：\n- 本次发现的问题说明文档维护需要更谨慎——未来的状态更新必须先读代码再下结论\n- rag/ 模块 docstring 中残留的 TODO(human) 注释可以在任何方便的时候批量清理（仅删注释，不动代码）"
+    ],
+    "来源文档": "dev_log/260619_阶段6.2_文档状态核实与修正.md",
+    "来源路径": "documents/2026/07/dev_log/260619_阶段6.2_文档状态核实与修正.md",
+    "父块ID": "dev_log/260619_阶段6.2_文档状态核实与修正.md_parent_2",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 19,
+    "问题": "在项目瓶颈是等待 DeepSeek API 这类 I/O 等待的场景下，为什么选择线程池而不是多进程？",
+    "参考答案": "因为线程创建比进程快得多（微秒级 vs 毫秒级），线程共享内存且不需要序列化传输数据，而项目瓶颈是 I/O 等待而非 CPU 计算，线程完全够用；只有换成 CPU 密集型任务（如大规模向量计算）时，才需要多进程绕开 GIL。",
+    "参考上下文": [
+      "内存管理，不是给用户用的 |\n| \"保证同一时刻只有一个线程运行 Python 代码\" | 这描述是对的，但这是 GIL 的**副作用**，不是它的**目的** |  \n**为什么用线程池而不是多进程**：\n- 线程创建比进程快得多（微秒级 vs 毫秒级）**为什么用线程池而不是多进程**：\n- 线程创建比进程快得多（微秒级 vs 毫秒级）\n- 线程共享内存，不需要序列化传输数据（`run_graph` 返回的字符串主线程直接用）\n- 本项目瓶颈是等 DeepSeek API（I/O 等待），不是 CPU 计算，线程完全够\n- 如果换成 CPU 密集型（如大规模向量计算），才需要多进程绕 GIL  \n**uvicorn 实际线程数**：\n```\nuvicorn 启动后进程内部：\n主线程（事件循环） × 1\n线程池线程 × ~20（os.cpu_count() × 5 的默认值）\nuvicorn HTTP 解析辅助线程 × 1-2\n总计：~22-23 个 OS 线程\n```  \n---### Q7：StreamingResponse 和 SSE 的底层机制  \n**解答**：  \n普通 HTTP 响应 vs StreamingResponse：  \n```\n普通响应：\n服务器把所有内容生成完 → 塞进响应体 → 一次性发出去\n客户端在收到第一个字节前一直在等待\n\nStreamingResponse：\n服务器先发 HTTP 响应头（Content-Type: text/event-stream 等）\n然后 generator 每 yield 一段 → FastAPI 就往 TCP socket 写一段\n前端 EventSource.onmessage 立刻触发一次\n不需要等\"全部生成完\"\n```  \n---### Q8：Nginx 缓存 vs 缓冲的区别 & `Cache-Control: no-cache` 的真实逻辑  \n**Nginx 是什么**：\nNginx 是反向代理服务器，在生产环境里放在 uvicorn 前面。浏览器不直连 FastAPI，而是连 Nginx，Nginx 再转发给 uvicorn。它可以处理 HTTPS、限流、负载均衡、静态文件。  \n**两种独立的\"缓存\"**：  \n| | HTTP 缓存（Cache-Control 管） | Nginx 缓冲（proxy_buffering 管） |\n|---|---|---|\n| 层面 | 语义层：\"能不能直接用缓存副本\" | 传输层：\"要不要攒够数据再发\" |\n| 控制方式 | HTTP Header | Nginx 配置 |\n| 谁遵守 | 浏览器 + Nginx | 只有 Nginx |  \n**`Cache-Control: no-cache`**：\n不是\"不缓存\"，而是\"**每次都要向源服务器验证**有没有新数据\"。不是\"不缓存\"，而是\"**每次都要向源服务器验证**有没有新数据\"。\n- 没有它：Nginx 可能缓存第一个用户的 SSE 响应，第二个用户请求同一个路径时直接返回第一个用户的回复（灾难）\n- 有它：Nginx 每次老老实实转发请求给 FastAPI  \n**Nginx 默认缓冲（proxy_buffering on）**：\nNginx 会把上游（FastAPI）yield 的数据先存在自己的内存缓冲区，等攒够了或上游关闭连接才一次性发给浏览器。对 SSE 来说这是致命的——前端等了 10 秒，一次性收到所有事件，流式体验消失。  \n**三个 Header 缺一不可**：\n```python\nheaders={\n\"Cache-Control\": \"no-cache\",     # 禁用 HTTP 缓存（不同用户不串话）\n\"Connection\": \"keep-alive\",      # 保持 TCP 长连接\n}\n# 生产环境通常还需要：\n# \"X-Accel-Buffering\": \"no\",        # 显式告诉 Nginx 不要缓冲这个请求\n```  \n---"
+    ],
+    "来源文档": "dev_log/260621_阶段6.2_异步并发底层深度讨论.md",
+    "来源路径": "documents/2026/07/dev_log/260621_阶段6.2_异步并发底层深度讨论.md",
+    "父块ID": "dev_log/260621_阶段6.2_异步并发底层深度讨论.md_parent_3",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 20,
+    "问题": "在 dev_log 日志记录规范中，日期和文件名分别统一采用什么格式？",
+    "参考答案": "日期格式统一使用 YYYY-MM-DD，文件名则使用 YYMMDD。",
+    "参考上下文": [
+      "念/问题/决策）\n├── 踩了什么坑（bug/修复）\n└── 用了什么协作模式\n\n2. 在 dev_log/ 下创建日志文件\n├── 按 3.1 规范命名\n└── 按 3.3 结构编写\n\n3. 更新 上次会话成果.md\n\n4. 告知用户已完成的更新\n```## 六、注意事项  \n1. **不要重复记录**：如果同一个工作在日志和状态文件中都有体现，日志写细节，状态文件写摘要\n2. **保持一致性**：日期格式统一用 YYYY-MM-DD，文件名用 YYMMDD\n3. **及时记录**：最好在会话结束前就写好日志，而不是下次会话开始时补\n4. **增量更新**：状态文件是追加式更新，不要覆盖之前的内容（除非是修正错误）\n5. **文件状态图标**：✅ 已完成、🔄 进行中、⬜ 待开始、🔴 有问题\n6. **如果用户说\"不用记录\"**：尊重用户选择，不强制记录"
+    ],
+    "来源文档": "docs/dev-logger示例.md",
+    "来源路径": "documents/2026/07/docs/dev-logger示例.md",
+    "父块ID": "docs/dev-logger示例.md_parent_2",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 21,
+    "问题": "在 parent_child_builder 中，为什么最终选择用内部闭包 _finalize_parent 而不是顶层函数来实现父块与子块的固化逻辑？",
+    "参考答案": "因为固化逻辑在遍历循环和收尾处各出现一次，是同一个理由会变的真实重复，应该抽取；用闭包放在 build_parent_child 内部可暗示它是内部辅助件而非公共 API，返回 (ParentChunk, List[ChildChunk]) 后循环和收尾各一行调用，同时避免了顶层函数带来的返回类型注解错误和语义扭曲问题。",
+    "参考上下文": [
+      "**打个比方**：parent_child_builder 是把一本书拆成\"章（父块）→ 节（子块）\"并贴上标签；vector_store 是把这些贴好标签的章节放进图书馆书架，然后帮读者按内容相似度找书。一个是\"制造\"，一个是\"仓储+查询\"。  \n---## 知识点  \n### split_markdown\n- **双步策略**：标题切分(保留结构) → 超长段递归切分(控制大小)。先语义后大小的两层保证\n- **strip_headers=False**：RAG 场景必须保留 `## 标题` 行在 content 里，LLM 需要看到标题文字\n- **dict(doc.metadata)**：LangChain 的 metadata 类型不是普通 dict，需显式转换### split_text\n- **分隔符优先级**：`\\n\\n → \\n → 。→ . → 空格 → 字符`，从粗到细降级，优先在自然边界切\n- **纯文本无标题**：metadata 只记 start_index，无 header 信息### split_by_type\n- **策略模式**：根据 doc_type 分派，pdf/docx 走 markdown 管道（pymupdf4llm/markitdown 输出已是 Markdown）\n- **else 兜底**：所有未知类型走 text 降级管道，不抛异常——宽容输入### 分层职责判断标准\n- **独立变化的放不同层**：改块大小只动 chunker，换数据库只动 vector_store\n- **一起变化的放同一层**：切块逻辑和 ID 生成都在 chunker  \n---## 三、parent_child_builder.py（接续）  \n> 代码：`personal_assistant/rag/chunker/parent_child_builder.py`### 3.1 做了什么  \n| 函数 | 核心 | 状态 |\n|------|------|------|\n| `_generate_parent_id` | f-string: `\"{doc_name}_parent_{index}\"` | ✅ |\n| `_generate_child_id` | f-string: `\"{parent_id}_child_{index}\"` | ✅ |\n| `build_parent_child` | 遍历语义块拼父块(2048) → 切子块(512) → ID关联 → 收尾 | ✅ |### 3.2 核心算法流程  \n```\n1. 异常检查 → 2. 准备 buffer/child_splitter\n→ 4. _finalize_parent() 闭包（buf → 1父+N子）\n├─ i.   生成 parent_id\n├─ ii.  切分子文本\n├─ iii. 创建 ChildChunk 列表\n└─ iv.  创建 ParentChunk\n→ 5. 遍历语义块：超了→固化→overlap截取→拼接\n→ 6. 收尾：最后残留也固化\n```### 3.3 重构讨论：该不该抽 _finalize_parent 函数？  \n**问题**：固化逻辑在循环和收尾各出现一次（2次），要不要提取？  \n**初始尝试**：用户提到文件顶层的 `_build_parent_with_children()`，但遇到问题：\n- 循环里没改，重复没消除\n- 返回类型注解错了\n- 为适配 `.extend()` 把单对象装进列表，语义扭曲  \n**最终方案**：用闭包 `_finalize_parent(buf, p_idx)`，放在 `build_parent_child` 内部。返回 `(ParentChunk, List[ChildChunk])`，循环和收尾各一行调用。  \n**知识要点**：\n- **DRY 核心不是\"重复几次\"，而是\"是否同一个理由会变\"**：固化逻辑改了，两处都得改——这是真实重复\n- **闭包 vs 顶层函数**：闭包暗示\"这是内部辅助件，不是公共 API\"；放在文件顶层则表示\"这是模块职责\"\n- 即使只重复 2 次，如果代表同一个概念，就该抽### 3.4 踩坑  \n| # | 现象 | 根因 | 修复 |\n|---|------|------|------|\n| 1 | `else::` 双冒号 SyntaxError | 手误 | 改为 `else:` |\n| 2 | 死代码 try/except ValueError | split_markdown/split_text 不抛 ValueError | 删掉 |\n| 3 | 提取函数后循环仍内联 | 只在收尾处用，没改循环 | 闭包统一两处 |"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Chunker语义分块_ModeE.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260607_阶段5_Chunker语义分块_ModeE.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Chunker语义分块_ModeE.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 22,
+    "问题": "在RAG项目的文档解析方案设计中，最终确定的parser技术选型是什么？",
+    "参考答案": "parser采用纯策略模式加原生库，即使用pymupdf4llm和markitdown，不引入任何框架。解析器采用平面化注册方式，所有解析器注册到协调器同一层并按优先级排序。",
+    "参考上下文": [
+      "# 阶段 5 — 文档解析方案 & 项目架构讨论  \n**日期**：2026-06-07\n**模式**：讨论（无编码）\n**内容**：对比三个参考项目的文档解析方案，确定 parser 技术选型，理清 LlamaIndex/LangChain/LangGraph 三层分工，制定完整项目开发路线  \n---## 〇、做了什么 & 为什么  \n**背景**：Step 1-4（config, embedding, minio, vector_store）已完成，下一步是 Step 5 `rag/parser/`。但你对\"parser 应该怎么设计\"不满意，搜索了三个参考项目后觉得自己的方案可能不够完整。  \n**本次完成**：\n1. 横向对比了三个参考项目的文档解析方案\n2. 讨论了嵌套策略模式的必要性问题\n3. 理清了 LlamaIndex / LangChain / LangGraph 三层架构分工\n4. 制定了从 MVP 到完整智能助理的四层开发路线图  \n**核心结论**：parser 用纯策略模式 + 原生库（pymupdf4llm + markitdown），不引入任何框架。  \n---## 一、三个参考项目对比  \n你学过的三个 reference：  \n| 项目 | 模式 | PDF 方案 | Office 方案 | 亮点 | 缺陷 |\n|------|------|----------|------------|------|------|\n| MilDoc `parser/` | 策略模式 | PyPDF2 / MinerU VLM | markitdown | 策略模式 + 多编码兼容 | 协调器管太多（MinIO+分块+MD5一把抓） |\n| LlamaIndex RAG `core/` | 管道模式 | pymupdf4llm | ❌ 不支持 | 稳定 ID 去重 + 双管道分块 | 强依赖 LlamaIndex，无 Office |\n| RAG实战 `rag_project/` | if/elif 分支 | PyPDFLoader | Docx2txtLoader | 父子分块内置 + tempfile | 无抽象接口、不可扩展 |### 各项目的\"精华\"提取  \n**从 MilDoc 取**：策略模式架构 + 多编码 fallback（utf-8→gbk→gb2312→latin-1→errors='ignore'）\n**从 LlamaIndex 取**：pymupdf4llm（PDF→Markdown，含图片+表格）+ 稳定文档 ID 设计\n**从 RAG实战 取**：tempfile 中转模式 + 父子分块思路### 为什么 parser 不用框架  \nparser 的职责是 `bytes → str`，是最底层的原子操作。框架的价值在**编排层**——当需要协调多个模块、管理状态、处理重试时才有意义。把 bytes 解码成字符串不需要框架。  \n---## 二、自提疑问 & 解答  \n### Q1：策略模式嵌套策略模式会不会显得没必要？  \n**背景**：你想在 PDF 解析时再做一层策略细分——PyPDF2（纯文本）、pymupdf4llm（表格/图片）、MinerU（高级场景）。但如果要先\"意图识别\"来判断 PDF 内容类型，就多了一层嵌套。  \n**结论**：你的直觉是对的，嵌套策略模式在现阶段没必要。原因：\n- 嵌套会导致组合爆炸（3 文档类型 × 3 PDF 子策略 = 9 种路径）\n- \"意图识别\"是 Agent 的事，不是 parser 的事\n- 正确做法是**平面化注册**：所有解析器注册到协调器同一层，按优先级排序即可  \n```python\n# 平级注册，不是嵌套\nself.parsers = [\nDocxParser(),        # markitdown\nMarkdownParser(),    # 多编码兼容\nPDFParser(),         # pymupdf4llm（主力，覆盖 90%）\nTextParser(),        # 兜底\n]\n# 未来加 MinerU 只需加一行：TextParser(),        # 兜底\n]\n# 未来加 MinerU 只需加一行：\n#   MinerUParser(),\n```"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_文档解析方案架构讨论.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260607_阶段5_文档解析方案架构讨论.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_文档解析方案架构讨论.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 23,
+    "问题": "在 embedding.py 的代码 Review 中，Bug 5 的具体原因和修复方式是什么？",
+    "参考答案": "Bug 5 原本写成 `if self.mode is not None`，但这里应该判断 `self.model` 而不是 `self.mode`。修复方式是把条件改成 `self.model is not None`。",
+    "参考上下文": [
+      " 的 embedding API，按量付费，几块钱一个月\n2. **长期**：在阿里云上开 GPU 实例，或直接用阿里云的模型服务托管 BGE  \n> 这两种都是行业标准做法，不需要笔记本参与。**服务应该自己能跑，不依赖开发者的个人电脑。**  \n---## 三、代码 Review 过程 & 踩坑记录  \n### 本轮发现的 Bug（共 6 个）  \n| # | Bug | 原因 | 修复 |\n|---|-----|------|------|\n| 1 | `model_name=..., device=...` 缺逗号 | Python 语法错误 | 加逗号 |\n| 2 | `EMBEDDING_API_URL` 不存在 | 拼写错误，config.py 里叫 `EMBEDDING_API_BASE` | 改成 `EMBEDDING_API_BASE` |\n| 3 | `def embed(self, text: List[str])` | 参数名叫 `text` 但传的是列表 | 改成 `texts: List[str]` |\n| 4 | `raise ValueError(\"不支持的...{mode}\")` | 漏了 f-string 前缀 | 加 `f` || 5 | `if self.mode is not None` | 应该判断 `self.model` 而不是 `self.mode` | 改成 `self.model is not None` |\n| 6 | `elif self.mode == \"api\":` 后面的 `raise ValueError` 缩进错了 | `raise` 写在 elif 块里面（12 空格缩进），导致合法的 \"api\" 模式也被拒 | 取消注释 `else:`，各分支分离 |  \n**Bug 6 的详细分析**：  \n```python\n# ❌ 错误代码\nelif self.mode == \"api\":\n#     response = self.client...\n# else:\nraise ValueError(f\"不支持的 embedding 模式：{self.mode}\")\n#                         ↑ 这行有 12 空格缩进 → 属于 elif 块！\n#                           当 mode=\"api\" 时走到这里，把合法模式拒绝# ✅ 正确代码\nelif self.mode == \"api\":\nraise NotImplementedError(\"API 模式暂未实现\")\nelse:\nraise ValueError(f\"不支持的 embedding 模式：{self.mode}\")\n```  \n这是典型的**缩进导致的作用域错误**——注释掉的代码行混在中间，眼睛容易看错缩进层级。  \n---## 四、协作模式评估  \n本次使用 **C 模式**（Claude 给骨架 + 讲解，用户写代码）。评价：  \n- ✅ 类结构、双模式分支、`embed()` 和 `unload()` 自己写出了\n- ✅ 能主动加注释解释 `del` + `gc.collect()` 的用途\n- ⚠️ 有 6 个小 bug，但都是能被 review 发现的（非逻辑错误）\n- 追问的三个问题（gc、encode 参数、GPU vs CPU）都切中要害，说明在深入理解代码而非照抄  \n**下一步建议**：embedding.py 写完后，进入 Step 3 `minio_client.py`。MinIO SDK 不熟悉，切 **A 模式**（Claude 写完整代码，用户读 + 加注释）。  \n---## 五、文件状态  \n| 文件 | 状态 | 说明 |\n|------|------|------|\n| `rag/config.py` | ✅ | 8 组配置，验证通过 |\n| `rag/embedding.py` | ✅ | Step 2 完成（还有缩进 bug 待修，见上表 #6） |\n| `rag/storage/minio_client.py` | ⬜ | Step 3，下一步 |"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260602_阶段5_Embedding模块.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260602_阶段5_Embedding模块.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260602_阶段5_Embedding模块.md_parent_3",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 24,
+    "问题": "Git 中的“原子提交”是什么意思？",
+    "参考答案": "原子提交是指一次提交只做一件事，这样方便以后回退和 review。实践中需要控制暂存区，用 git add 精确挑选要提交的文件，而不是直接执行 git add .。",
+    "参考上下文": [
+      "# Git 提交与分支概念学习-文档整合  \n**日期**：2026-06-20\n**模式**：git-helper 教学\n**内容**：personal_assistant 子模块标准化 git 提交 + 分支概念学习  \n---## 做了什么  \n将 personal_assistant/ 的 31 个文件改动拆成 3 次原子提交并推送：  \n| 提交 | 类型 | 内容 | 文件数 |\n|------|------|------|--------|\n| `d12b453` | docs | 文件重组——文档迁移到 docs/ | 20 |\n| `9986e7c` | feat(agent) | memory_update 记忆更新节点 | 3 |\n| `3621bc8` | chore | 开发日志 + .gitignore | 8 |  \n提交前处理了不该提交的文件：`.cursor/` 加入 .gitignore，`__pycache__/` 已有规则。## 讨论  \n**Q: 个人项目需要分分支吗？**  \n当前不需要。单分支（main）线性开发对 solo 项目足够。以下情况再开分支：\n- 实验性功能（不确定是否会保留）\n- 同时做两个互不相关的功能\n- 修紧急 bug## 学到的概念  \n- **原子提交**：一次提交只做一件事，方便以后回退和 review\n- **暂存区控制**：`git add` 精确挑选文件，不一把梭 `git add .`\n- **git 自动识别重命名**：按内容相似度判断，不靠文件名  \n---## 文档整合  \n**时间**：同日  \n合并 `docs/准备工作总结.md` 到 `README.md`，去重后删除旧文件。  \n- 重复内容（技术栈、三存储、文件结构）只保留 README 中的版本\n- 新增到 README：用户档案、协作模式、运行环境、学习参考索引\n- 更新所有引用：CLAUDE.md、上次会话成果.md、dev-logger示例.md\n- 结果：项目现在只需 3 份文件了解全貌——README（是什么）+ CLAUDE.md（怎么协作）+ 上次会话成果（做到哪了）"
+    ],
+    "来源文档": "dev_log/260620_Git提交与分支概念学习.md",
+    "来源路径": "documents/2026/07/dev_log/260620_Git提交与分支概念学习.md",
+    "父块ID": "dev_log/260620_Git提交与分支概念学习.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 25,
+    "问题": "开发日志（dev_log/）与学习笔记在粒度、代码量和问题深度上有什么主要区别？",
+    "参考答案": "开发日志记录一次会话的成果摘要，代码量以核心片段为主（不超过60行），问题深度聚焦关键决策和Bug；学习笔记则逐模块、逐函数详细拆解，使用完整代码加逐行注释，并会追问每个变量和每行语法。",
+    "参考上下文": [
+      "engine`：你家到超市的\"路\"，所有数据库操作都走这条路\n- `SessionLocal`：超市的\"购物车工厂\"，每次操作领一个新购物车\n- `Base.metadata.create_all`：告诉超市\"我需要这些货架\"，自动搭好\n```  \n---## 三、分层结构模板  \n一个完整模块的记录建议按以下层次组织：  \n```\n### 模块 N：路径/文件名（一句话定位）\n\n**作用**：\n- 一句话说明这个模块在整个系统里的角色\n\n#### 遇到的问题：\n\n##### 1. 问题标题\n**背景**：为什么会有这个问题\n**拆解**：逐步解释涉及的变量/函数/逻辑\n**关键代码**：贴出相关代码段\n**类比理解**（可选）：生活化类比\n\n##### 2. 下一个问题...\n\n#### 整体逻辑总结（可选）：\n`步骤A` → `步骤B` → `步骤C` → `结果`\n```  \n---## 四、日志 vs 笔记的区别  \n| 维度 | 开发日志（dev_log/） | 学习笔记（参考日志风格） |\n|------|---------------------|------------------------|\n| 粒度 | 一次会话的成果摘要 | 逐模块、逐函数的详细拆解 |\n| 代码量 | 核心片段（≤60行） | 完整代码 + 逐行注释 |\n| 问题深度 | 关键决策和 Bug | 每个变量、每行语法都追问 |\n| 适用场景 | 项目进度追踪 | 新知识学习、模块深啃 |  \n**本项目的 dev_log 走\"核心讨论+代码+Bug\"级别**，不需要参考日志那种逐行拆解（除非是 Mode E 教学过程中用户的提问记录）。  \n---## 五、关键禁忌  \n1. **不要写\"已实现\"\"已完成\"就结束**——要说清楚怎么实现的、为什么这样实现\n2. **不要跳过中间推理过程**——Bug 修复要保留\"尝试了A→失败→尝试B→成功\"的完整路径\n3. **不要用抽象专业名词解释专业名词**——每个概念都要落到本项目具体代码/数据流上\n4. **不要把日志写成 API 文档**——不是给外人看的接口说明，是给自己看的思考笔记\n5. **不要复制大段无人声的代码**——代码块里必须有口语化注释"
+    ],
+    "来源文档": "dev_log/日志记录和笔记记录风格.md",
+    "来源路径": "documents/2026/07/dev_log/日志记录和笔记记录风格.md",
+    "父块ID": "dev_log/日志记录和笔记记录风格.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 26,
+    "问题": "阶段6.3 H2验收完成后，下一步的阶段6.4 Loop Engineering包含哪些具体内容？",
+    "参考答案": "阶段6.4 Loop Engineering包含三项内容：L1 while-true多轮工具循环（max_turns硬限制）、L2工具结果观察后决定是否继续、L3预算控制（token、调用次数、超时）。完成后进入阶段6.5灵感引擎Phase 1。",
+    "参考上下文": [
+      "ent/trace.py` | ✅ |\n| `agent/state.py` | ✅ |\n| `agent/main_graph.py` | ✅ H1+H2 |\n| `test/agent_paths_test.py` | ✅ exit 0 |  \n---## 五、下一步  \n**阶段 6.4 Loop Engineering**：\n- L1 while-true 多轮工具循环（max_turns 硬限制）\n- L2 工具结果观察 → 决定是否继续\n- L3 预算控制（token / 调用次数 / 超时）  \n完成后进入 **6.5 灵感引擎 Phase 1**。"
+    ],
+    "来源文档": "dev_log/260625_阶段6.3_H2验收完成.md",
+    "来源路径": "documents/2026/07/dev_log/260625_阶段6.3_H2验收完成.md",
+    "父块ID": "dev_log/260625_阶段6.3_H2验收完成.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 27,
+    "问题": "LangGraph Agent 阶段 6.1 已实现的主图包含哪四个节点，以及有哪两条执行路径？",
+    "参考答案": "主图包含 load_context、intent_router、execute_tool、result_synthesis 四个节点。两条执行路径分别是 use_tool → execute_tool → result_synthesis 的工具调用路径，以及 general_chat → result_synthesis 的直接闲聊路径。",
+    "参考上下文": [
+      "# 阶段 6：LangGraph Agent 编排 — 已实现内容总结  \n**创建日期**：2026-06-11\n**最后更新**：2026-06-16\n**当前状态**：阶段 6.1 已实现（12 文件、4 节点、2 条执行路径、端到端验证通过），阶段 6.2+ 待讨论/未定案  \n---## 参考项目  \n以下是本阶段 Agent 设计的主要参考项目和工程方法论：### 工程方法论  \n| 工程领域 | 核心关注点 | 本项目中的应用/参考 |\n|---------|-----------|-------------------|\n| **Prompt Engineering** | 提示词的设计、测试与优化——如何用最少 token 引导 LLM 输出结构化、准确的结果 | 意图路由提示词（`agent/router.py`）、工具调用提示词、结果合成提示词 |\n| **Context Engineering** | 在推理时管理和组织 LLM 可用的信息——上下文压缩、结构化组织、动态窗口管理 | 上下文加载节点（`agent/nodes/load_context.py`）、MEMORY.md 文件记忆模式 |\n| **Harness Engineering** | LLM 周围的基础设施——权限控制、执行环境安全、可观测性、编排层 | BOUND 约束层（`agent/bound.py`）、工具注册表可插拔架构 || **Loop Engineering** | Agent 迭代执行循环的设计——while-true 循环、ReAct 模式、退出条件与预算控制 | Agent 执行循环设计（while-true 风格，max_turns 硬限制） |### 参考项目  \n| 项目 | 借鉴的设计要点 |\n|------|--------------|\n| **Claude Code** | Agent 循环是小的部分，Harness 是大的部分；文件系统 > 向量数据库做记忆；MEMORY.md 模式 |\n| **OpenClaw** | 星型拓扑（单一入口 FastAPI）、TOOL.md 惰性加载、能力扩展 = 写文档不是写代码 |\n| **Codex** | BOUND 约束层（deny-first 权限）、确定性代码守住底线、skills 机制 |\n| **Harness** | 双角色分离（Router + Executor）、验证循环（执行→检查→修复） |\n| **sagt_agent** | LangGraph State + StateField 枚举模式、HITL interrupt 机制、主图+子图结构 |  \n---## 一、已实现：Agent 框架骨架（阶段 6.1）  \n### 1.1 实际运行的架构  \n```\n用户请求\n│\n▼\nFastAPI :1000  /chat/graph\n│\n▼\nMain Graph（主图）\n│\n├─ ① load_context      ← PG 历史消息 + MEMORY.md 文件\n├─ ② intent_router      ← LLM 判断意图 → 选择目标工具\n├─ ③ execute_tool       ← 调用注册的工具（当前仅 rag_search）\n├─ ④ result_synthesis   ← 整合结果 + 保存消息 + 流式输出\n│\n▼\nSSE 流式响应\n```  \n**两条执行路径**：\n- `use_tool` → execute_tool → result_synthesis（工具调用路径）\n- `general_chat` → result_synthesis（直接闲聊路径）### 1.2 已实现的文件清单  \n| 文件 | 职责 | 状态 |\n|------|------|------|\n| `agent/state.py` | 主图 State 定义（TypedDict）+ StateField 枚举 | ✅ 完成 |\n| `agent/main_graph.py` | 主图构建：START → load → route → execute → synthesize → END | ✅ 完成 |\n| `agent/nodes/load_context.py` | 从 PG 加载历史消息 + 读取 MEMORY.md | ✅ 完成 |\n| `agent/nodes/result_synthesis.py` | 整合工具结果、保存消息、SSE 流式输出 | ✅ 完成 |\n| `agent/router.py` | LLM 意图路由：ROUTER_SYSTEM_PROMPT + `route_intent()` | ✅ 完成 |\n| `agent/tools/base.py` | 工具接口定义 | ✅ 完成 |"
+    ],
+    "来源文档": "docs/阶段6技术方案.md",
+    "来源路径": "documents/2026/07/docs/阶段6技术方案.md",
+    "父块ID": "docs/阶段6技术方案.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 28,
+    "问题": "智能体偷懒现象中，把低质量判断写入文档并被后续会话当作事实而放大错误，这种效应叫什么？各方原因大致各占多少权重？",
+    "参考答案": "这种现象称为信息级联（Information Cascade）。权重分解为：智能体策略方面，工具选择偏向效率（grep 而非 Read）及 Explore Agent 只读摘要约占 40%，上下文窗口经济压力、节省 token 约占 30%；LLM 模型方面，MoE 稀疏激活加对注释的信号显著性偏差约占 20%，长上下文注意力衰减约占 10%。",
+    "参考上下文": [
+      "函数还没实现\"\n↓\n推断结果写入了上次会话成果.md\n↓\n后续会话读取这个文档，形成错误的\"事实锚定\"\n```  \n这是**信息级联（Information Cascade）**：第一次低质量判断写入文档，后续会话把它当作事实，进一步放大错误。  \n---## 四、权重分解  \n| 维度 | 原因 | 占比 |\n|------|------|------|\n| 智能体策略 | 工具选择偏向效率（grep 而非 Read），Explore Agent 只读摘要 | ~40% |\n| 智能体策略 | 上下文窗口经济压力，节省 token | ~30% |\n| LLM 模型 | MoE 稀疏激活 + 对注释的信号显著性偏差 | ~20% |\n| LLM 模型 | 长上下文注意力衰减 | ~10% |  \n**核心答案**：主要是 Claude Code 智能体策略的\"效率优先\"设计导致的（工具选择 + 上下文经济），DeepSeek v4 的模型特性起到了放大作用但不是根本原因。  \n---## 五、实践建议（已落实到 CLAUDE.md）  \n1. **禁止用 grep 统计代替代码审查**：判断功能是否实现，唯一的方法是逐文件 Read 完整内容\n2. **善用智能体类型**：Explore Agent 定位代码，但判断实现状态必须自行 Read\n3. **Mode E 特殊处理**：读到 `# TODO(human):` 后必须往下读确认是否有实现代码，只有 `pass`/`raise NotImplementedError`/空行才算未实现\n4. **信任用户记忆**：文档说\"未实现\"但用户记得跑通过 → 优先核实代码"
+    ],
+    "来源文档": "dev_log/260620_智能体偷懒现象分析_grep_vs_read.md",
+    "来源路径": "documents/2026/07/dev_log/260620_智能体偷懒现象分析_grep_vs_read.md",
+    "父块ID": "dev_log/260620_智能体偷懒现象分析_grep_vs_read.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 29,
+    "问题": "在 BM25Okapi 检索流程中，get_scores 返回 500 个 chunk 的相关性分数并取出 top_k=5 后，如何拿到这些 chunk 对应的原始文本和所属文档路径？",
+    "参考答案": "先按分数取 top_k=5 得到 (chunk_index, 分数) 形式的结果，再用 chunk_index 分别索引 self.corpus 和 self.doc_ids：self.corpus[chunk_index] 返回该 chunk 的原始文本，self.doc_ids[chunk_index] 返回其所属文档路径，例如 \"documents/2024/deepseek笔记.md\"。",
+    "参考上下文": [
+      "：  \n```\nBM25Okapi 内部结构（伪代码表示）：\n\ncorpus_size = 500          # 总共有 500 个 chunk\navgdl = 128.5               # 所有 chunk 平均有 128.5 个词idf = {                     # 每个词的\"稀有度权重\"\n\"DeepSeek\": 3.2,        # ← 出现少的词 → IDF 高 → 查到就加分多\n\"API\": 1.1,             # ← 出现多的词 → IDF 低 → 查到也没多大用\n\"模型\": 2.8,\n\"的\": 0.02,             # ← \"的\"几乎每个 chunk 都有 → 基本可以忽略\n...\n}\n\ndoc_freqs = [               # 每个 chunk 的词频统计\n{\"BGE\": 3, \"向量\": 5, \"1024\": 1},     # chunk 0\n{\"DeepSeek\": 4, \"API\": 2, \"调用\": 3}, # chunk 1\n...\n]\n\ndoc_len = [102, 85, 150, ...]  # 每个 chunk 的长度（词数）\n```  \n**关键认知**：`_bm25_model` 不是文档，不是文本，而是一个**统计模型**——它知道\"每个词在哪些文档里、出现了几次、这个词有多稀有\"。#### 为什么\"分词建索引\"工作量这么大？在为什么做准备？  \n**类比：图书馆的索引卡片柜**  \n```\n你去图书馆找一本关于\"Python 并发编程\"的书：\n\n❌ 没有索引：管理员一本一本翻，翻完 10 万本 → 3 天后告诉你结果\n✅ 有索引卡片：管理员查卡片柜 → \"并发\"→ 3号书架 → \"Python\"→ 第 2 排 → 30 秒找到\n\nBM25 做的就是把所有 chunk 变成\"卡片柜\"：\n上传时（建索引）：分词、统计、入库 → 花 3 分钟\n检索时（用索引）：查 IDF → 算分数 → 排序 → 花 0.01 秒\n```  \n这是**用空间换时间**的经典设计。所有搜索引擎（Google、Elasticsearch）都是这么干的——建索引很慢，但搜起来极快。#### `corpus` 和 `doc_ids` 在整个数据流中的角色  \n来看一次完整的 `search()` 调用链：  \n```\n用户问：\"DeepSeek 怎么调？\"\n│\n▼\n_tokenize(\"DeepSeek 怎么调？\")\n│\n▼\n[\"DeepSeek\", \"怎么\", \"调\"]        ← 查询也变成词列表\n│\n▼\nself._bm25_model.get_scores([\"DeepSeek\", \"怎么\", \"调\"])\n│\n│  BM25Okapi 遍历 500 个 chunk，\n│  用 IDF × 词频 算出 500 个分数\n│\n▼\n[1.2, 3.8, 0.5, 2.1, ...]       ← 500 个浮点数（每个 chunk 和查询的相关性）\n↑      ↑\nchunk0  chunk1                    chunk1 分最高！\n│\n▼\n取 top_k=5 → [(索引1, 3.8), (索引3, 2.1), ...]│                          ┌──────────────────────────────┐\n▼                          │  corpus 和 doc_ids 此时介入   │\n│                              │\nchunk_index=1 ──→ self.corpus[1]  ──→ \"DeepSeek API 的 base_url 是 https://...\"\n──→ self.doc_ids[1]  ──→ \"documents/2024/deepseek笔记.md\"\n│                              │\nchunk_index=3 ──→ self.corpus[3]  ──→ \"调用 DeepSeek 需要设置 API Key...\"\n──→ self.doc_ids[3]  ──→ \"documents/2024/deepseek笔记.md\"\n└──────────────────────────────┘\n```  \n**一句话总结三个属性的角色**："
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25数据流问答.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25数据流问答.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260608_阶段5_BM25数据流问答.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 30,
+    "问题": "在 Python 项目中使用 Exa API 时，推荐的 exa-py 安装命令和版本号是什么？",
+    "参考答案": "推荐运行 `pip install exa-py==2.14.0`，即安装 exa-py 的 2.14.0 版本。",
+    "参考上下文": [
+      "> **Canonical reference:** https://docs.exa.ai/reference/search-api-guide-for-coding-agents\n>\n> If anything below looks outdated or contradicts real API behavior, fetch that URL — it is the source of truth for search types, parameters, and response shape. Report staleness back to the user.  \n---# Exa API Setup Guide  \n## Your Configuration  \n| Setting | Value |\n|---------|-------|\n| Coding Tool | Cursor |\n| Integration | Python |\n| Use Case | Agent  |\n| Search Type | Auto - Balanced relevance and speed (default) |\n| Content | Highlights |  \n**Project Description:** Agent  \n---## API Key Setup  \n### Environment Variable  \n```bash\nexport EXA_API_KEY=\"YOUR_API_KEY\"\n```### .env File  \n```env\nEXA_API_KEY=YOUR_API_KEY\n```### Usage in Code  \n```python\nimport os\nfrom exa_py import Exa\n\nexa = Exa(api_key=os.environ.get(\"EXA_API_KEY\"))\n```  \n---## Quick Start (Python)  \n```bash\npip install exa-py==2.14.0\n```  \n```python\nfrom exa_py import Exa\n\nexa = Exa(api_key=\"YOUR_API_KEY\")\n\nresults = exa.search(\n\"your search query here\",\ntype=\"auto\",\nnum_results=10,\ncontents={\"highlights\": True}\n)\n\nfor result in results.results:\nprint(result.title, result.url)\n```  \n---## Pick Your Search Pattern  \nStart with one of these two patterns:### 1. Raw retrieval for your own agent  \nUse this when your app should inspect `results` directly, pass `highlights` into your own LLM, or expose Exa as a tool inside an existing agent loop.  \n```json\n{\n\"query\": \"your search query here\",\n\"type\": \"auto\",\n\"numResults\": 10,\n\"contents\": {\n\"highlights\": true\n}\n}\n```### 2. Synthesized search when you want grounded output  \nUse this when you want Exa to synthesize a grounded answer or structured payload for you. `systemPrompt` sets behavior and source preferences; `outputSchema` sets the shape of `output.content`.  \n```json\n{\n\"query\": \"your search query here\",\n\"type\": \"deep\",\n\"systemPrompt\": \"Prefer official sources, collapse duplicate reporting, and keep the output grounded.\",\n\"outputSchema\": {\n\"type\": \"object\",\n\"properties\": {\n\"summary\": {\n\"type\": \"string\","
+    ],
+    "来源文档": "docs/Exa官方给的提示词.md",
+    "来源路径": "documents/2026/07/docs/Exa官方给的提示词.md",
+    "父块ID": "docs/Exa官方给的提示词.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 31,
+    "问题": "个人助理项目阶段1的技术选型中，LLM、后端、前端、存储和运行方式分别是什么？",
+    "参考答案": "阶段1的LLM使用DeepSeek API（OpenAI兼容格式），后端使用FastAPI，前端采用单文件HTML且不引入框架，存储使用内存dict，运行方式为用uv run直接启动。",
+    "参考上下文": [
+      "# 个人助理项目 - 启动与决策记录  \n**日期**：2026-05-27  \n---## 1. 项目背景  \n用户（Yukang317）希望将原有的 SAGT 销冠智能体项目重构为通用个人 AI 助理，涵盖工作、生活和学习多方面。### 原有基础\n- SAGT 项目：LangGraph + FastAPI + 企业微信 + PostgreSQL/Redis\n- [个人信息已脱敏]\n- [个人信息已脱敏]### 核心诉求\n- 个人助理能根据用户实际情况回复合适内容\n- 需要 RAG 能力处理大量个人资料\n- 需要完善的记忆系统\n- 能接入企业微信/飞书等平台随时随地聊天\n- [个人信息已脱敏]  \n---## 2. 技术决策  \n### 协作方式\n采用\"施工图纸\"模式，分三步走：\n1. Claude 给出施工图纸（要建什么文件、什么函数、输入输出）\n2. 用户手写代码\n3. Claude review + 补充### 分阶段路线  \n| 阶段 | 目标 | 说明 |\n|------|------|------|\n| 阶段1 | 最简单 Web 聊天 | FastAPI + 单 HTML + DeepSeek API + 内存存储 |\n| 阶段2 | 持久记忆 | 接入 SQLite，对话历史持久化 |\n| 阶段3 | 知识库 RAG | 个人文档向量化 + 检索增强生成 |\n| 阶段4 | 多平台接入 | 飞书/企微 + 高级功能 |### 阶段1 技术选型\n- LLM：DeepSeek API（OpenAI 兼容格式）\n- 后端：FastAPI（用户熟悉）\n- 前端：单文件 HTML（不引入框架）\n- 存储：内存 dict（阶段2 换 SQLite）\n- 运行：`uv run` 直接启动### 刻意不用的技术（现阶段）\n- LangGraph（简单请求-响应不需要图编排）\n- PostgreSQL/Redis（太重）\n- 企业微信 SDK（先做 Web）\n- 复杂 Pydantic 模型（简单 dict 就行）  \n---## 3. 待办 / 疑问  \n- [ ] 用户手写阶段1代码\n- [ ] 确认 DeepSeek API Key 可用\n- [ ] 用户提到还有一些担心的问题，后续讨论"
+    ],
+    "来源文档": "dev_log/202605_rag前/260527_项目启动与决策记录.md",
+    "来源路径": "documents/2026/07/dev_log/202605_rag前/260527_项目启动与决策记录.md",
+    "父块ID": "dev_log/202605_rag前/260527_项目启动与决策记录.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 32,
+    "问题": "在 LangGraph 的工具注册表模式中，get_tool() 应该返回什么？如果返回完整的 TOOLS[name] 字典会引发什么错误？",
+    "参考答案": "get_tool() 应返回 TOOLS[name][\"func\"]，即工具对应的函数对象。如果返回完整的 TOOLS[name] 字典，会导致 TypeError: 'dict' object is not callable 错误。",
+    "参考上下文": [
+      "\"thread_id\"]` → `session_id` 实现多会话隔离\n- 同一 `thread_id` 的下次调用从上次快照继续（多轮对话）\n- 当前用内存存储（进程重启丢失），生产环境换 `SqliteSaver` 或 `PostgresSaver`### 5. 工具注册表模式  \n```python\nTOOLS = {\n\"rag_search\":     {\"func\": rag_search,     \"description\": \"...\", \"category\": \"knowledge\"},\n\"web_search\":     {\"func\": web_search,     \"description\": \"...\", \"category\": \"external\"},\n\"document_search\":{\"func\": document_search,\"description\": \"...\", \"category\": \"files\"},\n}\n\ndef get_tool(name: str) -> Callable:\nreturn TOOLS[name][\"func\"]   # 返回的是函数对象，不是完整 dict\n```  \n注册表 = 集中管理工具元数据（名称、描述、分类），`get_tool()` 返回可调用函数。添加新工具只需在 `TOOLS` 中注册一条记录。  \n---## 第四部分：Agent 数据流全景  \n```\n用户提问\n│\n▼\nload_context          ← PG 加载历史消息 + MEMORY.md 读取用户画像\n│\n▼\nintent_route          ← LLM JSON prefill 判断意图\n│\n├─ general_chat ──────────────────────┐\n│                                     │\n└─ use_tool                            │\n│                                 │\n▼                                 │\ntool_execute        ← 工具注册表       │\n│                                 │\n└─────────────────────────────────┘\n│\n▼\nresult_synthesis   ← LLM 合成 + PG 保存\n│\n▼\nEND\n```  \n关键数据流路径：  \n```│\n▼\nEND\n```  \n关键数据流路径：  \n```\nToolContext(session_id)  →  rag_search(ctx, query)  →  ToolResult(success, data)\n↑                         ↑                            ↑\n编排层桥接                  PG 上下文                    LangGraph State 传递\n```  \n---## 附录：阶段 6.1 Bug 速查  \n| # | 问题 | 根因 | 修复 |\n|---|------|------|------|\n| 1 | `TypeError: 'dict' object is not callable` | `get_tool()` 返回了完整 TOOLS[name] dict | 改为 `TOOLS[name][\"func\"]` |\n| 2 | `result_synthesis` 签名不兼容 | `(state, model)` 两个参数，LangGraph 只传 state | 添加 `result_synthesis_node` 薄封装 |\n| 3 | `rag_search.py` import 重复 | 合并文件时残留 | 删除重复块 |\n| 4 | `ImportError: MainState` | TypedDict 定义在函数内部 | 提到模块顶层 |"
+    ],
+    "来源文档": "dev_log/260612_知识点笔记_LangGraph基础与实战.md",
+    "来源路径": "documents/2026/07/dev_log/260612_知识点笔记_LangGraph基础与实战.md",
+    "父块ID": "dev_log/260612_知识点笔记_LangGraph基础与实战.md_parent_3",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 33,
+    "问题": "在 rag/parser 的策略模式设计中，PDF 解析器为什么使用 NamedTemporaryFile 并且必须让临时文件带上 .pdf 后缀？",
+    "参考答案": "PDF 解析库需要文件路径而非 bytes，所以用 NamedTemporaryFile 承载文件。后缀必须是 .pdf，否则 pymupdf4llm 不会识别该文件。",
+    "参考上下文": [
+      "# 阶段 5 — rag/parser/ 策略模式编码（Mode E 骨架 → 逐个实现）  \n**日期**：2026-06-07（第 9 次会话，编码部分）\n**模式**：Mode E（骨架式教学开发）\n**内容**：生成 6 个 parser 文件骨架，逐函数教学，用户实现所有 TODO(human)  \n---## 〇、做了什么 & 为什么  \n**当前位置**：阶段 5 RAG，路线 1（文档摄入）。Step 1-4（config / embedding / minio_client / vector_store）已完成，这次做 Step 5 — 文档解析器。  \n**本次完成了什么**：\n1. 生成 6 个文件的完整骨架（import + class/func signatures + docstring + TODO(human)）\n2. 讲解策略模式、\"parser 为什么薄\"、parser vs chunker 的职责边界\n3. 用户逐个实现所有 TODO(human)，6 个文件全部编译通过\n4. 深入讨论了策略模式的价值（消除 if/elif、未来加新格式不改 coordinator）  \n**这个模块在架构中的作用**：Parser 是文档摄入管线的第一站。它把 PDF/DOCX/MD/TXT 四种不同格式统一转换成纯文本字符串，消除格式差异，让下游 chunker 只需面对一种输入。Parser 自身不做\"理解文本\"的事——那是 chunker 的职责。  \n---## 一、文件清单 & 设计  \n### 6 个文件的分工  \n```\nrag/parser/\n├── __init__.py          # 包说明\n├── base.py              # DocumentParser 抽象基类（定义 parse/supports 接口）\n├── pdf_parser.py        # PDF → Markdown（pymupdf4llm）\n├── docx_parser.py       # Office → Markdown（markitdown）\n├── markdown_parser.py   # .md/.markdown 多编码解码\n├── text_parser.py       # 纯文本兜底解析器\n└── coordinator.py       # 策略模式协调器（平面注册 + _get_parser + parse）\n```### 设计原则  \n| 决策 | 选择 | 原因 |\n|------|------|------|\n| 架构 | 策略模式 | 每个解析器一个类，Coordinator 遍历匹配 |\n| PDF 方案 | pymupdf4llm | 底层 PyMuPDF（C 库），保留表格/标题/图片 |\n| Office 方案 | markitdown | 一个库覆盖 doc/docx/xls/xlsx/ppt/pptx |\n| MD/TXT | 多编码 fallback | utf-8 → gbk → gb2312 → latin-1 兜底 |\n| 按需导入 | import 在 parse() 内 | __init__ 不加载重型库（pymupdf/transformers），省内存 |\n| 临时文件 | NamedTemporaryFile | PDF/DOCX 解析库需要文件路径而非 bytes |\n| 兜底策略 | TextParser 放最后 | supports() 宽泛，任何未知格式至少能尝试解码 |  \n---## 二、核心实现要点  \n### base.py — 抽象基类  \n```python\nclass DocumentParser(ABC):\n@abstractmethod\ndef parse(self, data: bytes) -> str: ...\n@abstractmethod\ndef supports(self, file_type: str) -> bool: ...\n```  \n只有 2 个抽象方法，接口极简。Coordinator 不需要知道具体是哪个解析器。### pdf_parser.py — pymupdf4llm  \n关键点：\n- `NamedTemporaryFile(suffix=\".pdf\", delete=False)` — 后缀必须是 .pdf，否则 pymupdf4llm 不认\n- 用 `Path(tmp.name).write_bytes(data)` 写入字节\n- `finally` 块中 `os.unlink(path)` 清理临时文件\n- `FileNotFoundError` 静默忽略（库内部可能已清理）"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Parser策略模式编码_ModeE.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260607_阶段5_Parser策略模式编码_ModeE.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260607_阶段5_Parser策略模式编码_ModeE.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 34,
+    "问题": "阶段 6.4 的 Loop 专项测试在 test/agent_loop_test260625.py 中设计了哪 4 条测试用例，分别验证 tool_execute 的 while 循环的哪些停止路径？",
+    "参考答案": "4 条用例分别是：enough_information（规则4：data 超过 80 字符）、llm_continue（LLM 返回 CONTINUE 后多轮执行直到规则4）、reach_max_turns（规则1：次数达到上限，state 设 max_turns=1）和 budget_exceeded（第5.5步：token 预算超限）。",
+    "参考上下文": [
+      "# 阶段 6.4 — Loop 专项测试（Mode E 教学）  \n**日期**：2026-06-26\n**模式**：E（骨架式教学开发）— 6 个函数逐个教学\n**内容**：用 `unittest.mock` 覆盖 `tool_execute` while 循环的 4 条核心停止路径  \n---## 〇、做了什么 & 为什么  \n**位置**：6.4 Loop Engineering（L1/L2/L3）功能代码已完成 → 需要验收测试保护核心控制流。  \n**完成内容**：新建 `test/agent_loop_test260625.py`，用纯 mock（不调真实 LLM、不连数据库、不走网络）秒级验证 `tool_execute` 的 while 循环在 4 种场景下正确停止。  \n**为什么需要这个测试**：\n- `tool_execute` 的 while 循环有 9 个可能的停止点（安检2个 + 预算1个 + 观察者5个 + 循环条件1个），但只有 4 条是核心控制流主干\n- 以后重构 `main_graph.py` 时，4 秒跑完就能确认 loop 没坏\n- 这是\"风险驱动的测试优先级\"——测最容易被搞坏的路径，跳过镜像路径和需要昂贵 mock 基础设施的路径  \n---## 一、代码全貌  \n### 文件结构  \n```\ntest/agent_loop_test260625.py\n├── 数据结构：LoopTestCase, LoopTestResult (dataclass)\n├── Mock 辅助：build_mock_tool(), build_mock_llm(), build_base_state()\n├── 测试执行：run_loop_test(case) → LoopTestResult\n├── 报告输出：print_report(results) → int (失败数)\n└── 入口：main() → int (退出码)\n```### Mock 辅助函数  \n```python\ndef build_mock_tool(*return_results: ToolResult):\n\"\"\"构造假工具函数，按顺序返回预设 ToolResult，最后一个无限重复\"\"\"\ncall_count = [0]  # 用列表绕过 UnboundLocalError\n\ndef mock_tool(ctx: ToolContext, question: str) -> ToolResult:\nidx = min(call_count[0], len(return_results) - 1)  # 防越界\nresult = return_results[idx]\ncall_count[0] += 1\nreturn result\n\nreturn mock_tool\n```  \n```python\ndef build_mock_llm(*responses: str) -> MagicMock:\n\"\"\"构造假 LLM，每次 invoke() 返回 MagicMock(content=预设字符串)\"\"\"\ncall_count = [0]def side_effect(prompt: str):\nidx = min(call_count[0], len(responses) - 1)\ncontent = responses[idx]\ncall_count[0] += 1\nreturn MagicMock(content=content)  # 包装成有 .content 的对象\n\nmock_llm = MagicMock()\nmock_llm.invoke.side_effect = side_effect\nreturn mock_llm\n```### 4 条测试用例  \n| 用例 | 测的停止点 | mock 策略 |\n|:--|:--|:--|\n| `enough_information` | 规则4：data > 80字符 | tool 返回 100 个 \"A\" |\n| `llm_continue` | LLM CONTINUE → 多轮 → 规则4 | tool 第1次\"短数据\"→第2次长数据；LLM 第1次\"CONTINUE\" |\n| `reach_max_turns` | 规则1：次数到上限 | state 设 max_turns=1 |\n| `budget_exceeded` | 第5.5步：token预算超限 | state 设 token_budget_estimate=100，tool 返回 100 个 \"X\" |"
+    ],
+    "来源文档": "dev_log/260626_阶段6.4_Loop专项测试.md",
+    "来源路径": "documents/2026/07/dev_log/260626_阶段6.4_Loop专项测试.md",
+    "父块ID": "dev_log/260626_阶段6.4_Loop专项测试.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 35,
+    "问题": "为 personal_assistant 项目创建的自动记录开发日志的 Dev-Logger Skill，采用了怎样的触发机制？",
+    "参考答案": "该 Skill 采用双重保障的触发机制：一是主动触发，当用户说出“记录一下”“写日志”“收尾”等关键词时立即执行；二是自动提醒，当会话中出现代码产出、技术讨论或工作告一段落时，主动询问是否需要记录。",
+    "参考上下文": [
+      "# 开发工具 — Dev-Logger Skill 创建  \n**日期**：2026-06-02\n**内容**：为 personal_assistant 项目创建一个自动记录开发日志的 Claude Code Skill，用于规范开发日志的编写和项目状态文件的更新  \n---## 〇、做了什么 & 为什么  \n### 背景  \n之前的开发日志（`dev_log/` 目录下的 9 个文件）和项目状态文件（`上次会话成果.md`、`准备工作总结.md`）都是手动维护的。每次会话结束后需要：\n1. 回忆会话中做了什么\n2. 按格式写开发日志\n3. 更新多个状态文件  \n这个流程容易遗漏，而且格式不统一。为了解决这个问题，决定创建一个 Claude Code Skill 来自动化这个过程。### Skill 的作用  \n把\"记录开发日志\"这件事从\"靠人记住要做\"变成\"系统自动提醒+执行\"，确保每次开发工作都有完整的记录。  \n---## 一、Skill 设计核心  \n### 1.1 触发机制（双重保障）  \n| 触发方式 | 条件 | 说明 |\n|---------|------|------|\n| **主动触发** | 用户说\"记录一下\"\"写日志\"\"收尾\"等关键词 | 立即执行 |\n| **自动提醒** | 会话中有代码产出/技术讨论/工作告一段落 | 主动询问是否需要记录 |### 1.2 日志格式（参照 RAG 项目实战风格）  \n日志模板包含 7 个部分：\n1. **做了什么 & 为什么** — 本次工作在项目中的位置和意义\n2. **代码全貌** — 关键代码片段（不是逐行拆解，聚焦新增部分）\n3. **自提疑问 & 解答** — Q&A 形式，记录讨论中涉及的疑问和解答\n4. **踩坑记录** — bug 表格（现象→根因→修复）\n5. **协作模式评估** — A/B/C/D 模式使用效果\n6. **文件状态** — 本次涉及文件的完成状态\n7. **下一步** — 接下来做什么### 1.3 需要更新的四个文件  \n```\n上次会话成果.md     ← 每次必更新（最重要）\n准备工作总结.md     ← 有实质变化时更新（文件结构/技术决策/进度）\nCLAUDE.md          ← 有架构变化时更新（目录/命令/模块）\n项目需求文档.md     ← 有需求变化时更新（路线图/选型）\n```  \n**设计原则**：只更新确实有变化的内容，不做无意义的同步。### 1.4 写作风格  \n参照 `学习过程中的RAG项目实战/开发日志笔记.md`：\n- 对话式语气（\"你\"而不是\"用户\"）\n- 问题驱动（以\"遇到的疑问\"为线索组织内容）\n- 自提疑问是核心（最有价值的部分）\n- 类比解释技术概念\n- Bug 记录要完整（现象→原因→修复）  \n但粒度控制在**核心讨论+代码+Bug**级别，不需要逐行拆解已知代码。  \n---## 二、自提疑问 & 解答  \n### Q1：为什么 Skill 放在 `.claude/skills/` 而不是 `personal_assistant/` 下？  \n**解答**：`.claude/skills/` 是 Claude Code 的标准 Skill 目录，放在这里：\n- Claude Code 会自动发现和加载\n- 不需要修改任何配置文件\n- Skill 是给 Claude 用的\"操作手册\"，不是项目源码的一部分  \n这类似于 `.claude/settings.json` 和 `.claude/CLAUDE.md`——它们是开发环境配置，不属于项目交付物。### Q2：日志更新是\"自动\"还是\"手动确认后\"执行？  \n**解答**：采用**半自动**模式——自动提醒 + 用户确认后执行。  \n**为什么不完全自动？**\n- 日志质量比数量重要，写错了反而增加维护负担\n- 用户可能觉得某次工作不值得记录（比如只是看代码、没改东西）\n- 写日志本身需要用户确认内容是否准确——毕竟 Claude 不可能 100% 准确回忆起整个会话  \n**流程**：\n```\nClaude 主动提醒\"需要记录吗？\"\n→ 用户确认\"记录一下\"\n→ Claude 写日志 + 更新状态文件\n→ 展示给用户确认\n```"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260602_开发工具_DevLogger技能创建.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260602_开发工具_DevLogger技能创建.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260602_开发工具_DevLogger技能创建.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 36,
+    "问题": "Transformer 架构是由谁在 2017 年提出的？",
+    "参考答案": "Transformer 架构于 2017 年由 Vaswani 等人提出，并彻底改变了自然语言处理领域。",
+    "参考上下文": [
+      "深度学习是机器学习的一个分支，使用多层神经网络从数据中学习表示。反向传播算法和梯度下降是深度学习的核心优化方法。Transformer 架构于 2017 年由 Vaswani 等人提出，彻底改变了自然语言处理领域。"
+    ],
+    "来源文档": "test_rag_doc2.txt",
+    "来源路径": "documents/2026/06/test_rag_doc2.txt",
+    "父块ID": "test_rag_doc2.txt_parent_0",
+    "文档类型": ".txt",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 37,
+    "问题": "在父子分块策略中，父块和子块的推荐大小分别是多少，块重叠一般设置为多少？",
+    "参考答案": "父子分块中，子块推荐大小为256~512 tokens，父块推荐大小为1024~2048 tokens；块重叠通常设置为块大小的10%-20%，用于缓解边界信息断裂。例如项目配置采用父块2048 tokens、子块512 tokens，理论上每个父块包含4个子块。",
+    "参考上下文": [
+      " 中等 | 中 | 极低 | 十亿级，内存极度受限 |  \n**总结一句话**：\n> **ANN 是 RAG 系统的\"加速引擎\"：它不精确计算所有向量的距离，而是通过索引结构快速锁定可能相似的候选，让百亿级向量库的检索速度从秒级降到毫秒级。**  \n---### 二、父子分块（Parent-Child Chunking）详解  \n#### 什么是父子块？  \n假设你有一篇很长的文章，比如 5000 字。为了能放到向量数据库里检索，你会把它切成小块：  \n**第一步：切\"父块\"（Parent Chunk）**\n- 每个父块大概 **2048 个 token**（大约 1500 个汉字）\n- 你的文章会被切成多个父块：`父块0`、`父块1`、`父块2`……  \n**第二步：把每个父块再切成更小的\"子块\"（Child Chunk）**\n- 每个子块大概 **512 个 token**\n- 目的：子块更小，查询时能更精确地命中某个具体段落；但为了给 LLM 足够上下文，最终返回的是子块所属的整个父块  \n**示例结构**：\n```\n父块 A（2048 tokens）\n├── 子块 A1（512 tokens）\n├── 子块 A2（512 tokens）\n├── 子块 A3（512 tokens）\n└── 子块 A4（512 tokens）   ← 一共 4 个子块\n```#### 父子分块常用数目  \n**工业界标准参数**（中文社区实际应用）：  \n| 参数 | 推荐范围 | 说明 |\n|------|---------|------|\n| **子块大小** | 256 ~ 512 tokens | 小粒度，精确匹配细节 |\n| **父块大小** | 1024 ~ 2048 tokens | 大粒度，提供完整上下文 |\n| **块重叠（Overlap）** | 块大小的 10%-20% | 缓解边界信息断裂 |  \n**海外社区常见配置**：\n- 父块：2000 tokens\n- 子块：400 tokens\n- 比例：2000 / 400 = 5  \n**你的项目配置**：\n- 父块：2048 tokens\n- 子块：512 tokens\n- 理论比例：2048 / 512 = **4 个子块/父块**#### \"不均匀\"是常态，而不是意外  \n**重要认知**：每个父块拥有的子块数量**不固定**，由原始文本的实际长度决定。  \n**原因1：文档长度各异**\n- 一份常见的企业级 Word 或 PDF 文档，篇幅经常是几千甚至几万字\n- 绝大多数父块的最后一个子块都是不满的\n- 例如：父块总长度 1500 tokens → 只能切出 3 个子块（512+512+476）  \n**原因2：为了语义完整而\"主动调整\"**\n- 专业的分块算法（如递归分块 Recursive Chunking）在切分时会优先寻找句子、段落等自然的语义边界来切割\n- 这就像切蛋糕时，会刻意避开在蛋糕上精美的奶油字中间下刀，哪怕这样切出来的块大小不一\n- 这会进一步加剧子块大小的\"不均匀\"，但能让每个子块都包含完整、自洽的语义信息  \n**语义边界的重要性示例**：\n```\n假设有这样一句话：\n\"2023年第一季度财报显示营业收入同比增长15%，但净利润同比下降8%。\"\n\n❌ 在句子中间切断：\n子块1: \"2023年第一季度财报显示营业收入同比增长15%，但\"\n子块2: \"净利润同比下降8%。\"❌ 在句子中间切断：\n子块1: \"2023年第一季度财报显示营业收入同比增长15%，但\"\n子块2: \"净利润同比下降8%。\"\n\n✅ 以句子为单位切断：\n子块1: \"2023年第一季度财报显示营业收入同比增长15%，但净利润同比下降8%。\"\n\n如果用户问\"营收增长但利润下降的原因\"，包含完整因果关系的子块就能被一次性检索到。\n```  \n**结论**：从工程实践角度看，**\"不均匀\"是绝对的主流**。一个父块几乎总是会被切分成\"N个完整的子块 + 1个可能不完全填满的子块\"。"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索进阶_ANN与父子分块策略.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索进阶_ANN与父子分块策略.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260605_阶段5_向量检索进阶_ANN与父子分块策略.md_parent_1",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 38,
+    "问题": "阶段 6.5 的 Inspire mock 测试脚本包含多少个场景，覆盖哪些测试点？",
+    "参考答案": "该脚本是 test/agent_inspire_test260626.py，包含 8 条 mock 场景并 exit 0，覆盖用例包括 JSON 解析与兜底、2×2 并行搜索与 artifacts、BOUND 拒绝单条、过滤失败证据、inspire_diverge 写 State，以及证据门通过/不通过仍输出。",
+    "参考上下文": [
+      "# 阶段 6.5 — Inspire mock 测试 + Exa 连通性测试  \n**日期**：2026-06-26\n**模式**：Mode A（Claude 直接写测试并自验）\n**内容**：补 inspire 专项 mock 测试和 exa_search 简单连通测试  \n---## 〇、做了什么  \n1. **`test/agent_inspire_test260626.py`** — 仿 `agent_loop_test260625.py`，8 条 mock 场景，exit 0\n2. **`test/exa_search_test.py`** — 1 条真实 Exa 查询，验证 API 连通，exit 0\n3. **答疑**：mock 测试的用途、适用场景、优缺点（对话记录，未单独成文）  \n---## 一、Inspire mock 覆盖场景  \n| 用例 | 测什么 |\n|------|--------|\n| parse_queries_valid / fallback | JSON 解析与兜底 |\n| parallel_search_count | 2×2 并行 + artifacts |\n| bound_rejected | BOUND 拒绝单条 |\n| format_evidence_filters | 过滤失败证据 |\n| diverge_node_state | inspire_diverge 写 State |\n| converge_gate_pass / fail | 证据门通过/不通过仍输出 |  \n运行：`cd personal_assistant && PYTHONPATH=. uv run python test/agent_inspire_test260626.py`  \n---## 二、Exa 测试  \n- 查询：`What is LangGraph AI agent framework`，`max_results=3`\n- 无 `EXA_API_KEY` 时 SKIP，不报错\n- 实测返回 3 条，含 LangChain 官方文档  \n运行：`cd personal_assistant && PYTHONPATH=. uv run python test/exa_search_test.py`  \n---## 三、文件状态  \n| 文件 | 状态 |\n|------|------|\n| `test/agent_inspire_test260626.py` | ✅ 8/8 |\n| `test/exa_search_test.py` | ✅ 连通通过 |\n| `agent/_ref_inspire_*.py` | ✅ 已删除（验收时） |  \n---## 四、下一步  \n端到端实测 inspire 路径（浏览器 + trace.jsonl + PG 消息）。"
+    ],
+    "来源文档": "dev_log/260626_阶段6.5_测试补充.md",
+    "来源路径": "documents/2026/07/dev_log/260626_阶段6.5_测试补充.md",
+    "父块ID": "dev_log/260626_阶段6.5_测试补充.md_parent_0",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 39,
+    "问题": "pymilvus 从旧版升级到新版后，has_index 和 create_index 的调用写法分别应改成什么？",
+    "参考答案": "新版 pymilvus 中，has_index(coll, field) 应改为 list_indexes(coll)；create_index(..., index_type=, metric_type=, params=) 应改为 create_index(..., index_params=IndexParams)。",
+    "参考上下文": [
+      "6/test_rag_doc2.txt\",\n\"file_md5\": \"3761c7dbbd154cf2f8e6021d5de110e9\",\n\"parent_count\": 1,\n\"child_count\": 1,\n\"status\": \"new\"\n}\n```## 2. RAG 智能问答  \n```bash\ncurl -s -X POST \"http://127.0.0.1:1000/chat\" \\\n-H \"Content-Type: application/json\" \\\n-d '{\"session_id\":\"test\",\"question\":\"什么是深度学习？\",\"use_rag\":true}'\n```  \n**响应**：\n```json\n{\n\"reply\": \"根据知识库内容，深度学习是机器学习的一个分支，它使用多层神经网络从数据中学习表示。其核心优化方法包括反向传播算法和梯度下降。\\n\\n> 来源：test_rag_doc2.txt\",\n\"sources\": [\n{\n\"doc_name\": \"test_rag_doc2.txt\",\n\"vector_score\": 0.622,\n\"text\": \"深度学习是机器学习的一个分支，使用多层神经网络...\"\n}\n],\n\"token_usage\": {\"prompt_tokens\": 279, \"completion_tokens\": 52, \"total_tokens\": 331},\"latency_ms\": 2728\n}\n```  \n✅ **完整链路验证通过**：上传 → 解析 → 分块 → Embedding → MinIO + Milvus 双存储 → BM25 + 向量混合检索 → RRF 融合 → LLM 生成 → 溯源返回  \n---# 核心教训  \n### 1. SDK 版本迁移是陷阱重灾区  \n本次 10 个问题中，7 个是 pymilvus / openai SDK 的 breaking changes。代码按旧版 API 风格编写，但 `pyproject.toml` 锁定了新版（pymilvus 2.4.x, openai 2.38.0）。  \n**关键 API 变化速查表**：  \n| SDK | 旧版写法 | 新版写法 |\n|-----|----------|----------|\n| pymilvus | `has_index(coll, field)` | `list_indexes(coll)` |\n| pymilvus | `create_index(..., index_type=, metric_type=, params=)` | `create_index(..., index_params=IndexParams)` |\n| pymilvus | `flush([coll_a, coll_b])` | `flush(coll_a); flush(coll_b)` || openai | `AsyncOpenAI(..., retry_on_status_codes=)` | 参数已移除 |### 2. Lazy Init 的双刃剑  \n懒加载避免了启动时的连接失败，但也把错误推迟到首次请求。建议在服务启动后打印 \"RAG 服务就绪\" 或用 health check 端点主动探测依赖。### 3. 去重逻辑救了数据  \nMinIO 的 MD5 去重机制使半失败的残留可以用新文件名绕过去重做，同时保护已成功的数据不被覆盖——这在反复调试时非常实用。### 4. 排查方法论  \n遵循「自底向上」原则：基础设施 → API 层 → 存储层 → 服务层，每层修复后验证，避免跳层猜测。本次调试如果不先启动 Docker，后面所有错误都是误导性的连接失败。  \n---  \n**文档完毕**"
+    ],
+    "来源文档": "dev_log/20260601-0610_RAG初步部分/260610_rag全流程打通代码修改记录.md",
+    "来源路径": "documents/2026/07/dev_log/20260601-0610_RAG初步部分/260610_rag全流程打通代码修改记录.md",
+    "父块ID": "dev_log/20260601-0610_RAG初步部分/260610_rag全流程打通代码修改记录.md_parent_6",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  },
+  {
+    "序号": 40,
+    "问题": "在黄金路径回归测试中，checks、failed 和 hard_fail 分别有什么作用，哪几类结果不会被计入硬失败？",
+    "参考答案": "checks 收集软断言的 (bool, str) 结果，failed 从中筛选出失败消息，hard_fail 则统计未通过且既非 SKIP 也非已知问题的用例数。SKIP（环境缺 key）、KNOWN（已登记待修）和 PASS（正常通过）这三种情况不计入硬失败，只有真正意外的失败才会让 exit code 等于 1。",
+    "参考上下文": [
+      "` 是什么？  \n**解答**：让 Python 把类型注解当字符串存着，不立即求值。好处是 dataclass 互相引用时不用担心定义顺序。在本测试文件里不加也行（GoldenCase 定义在 CaseResult 前面），但这是社区约定俗成的保险写法。### Q5：测试文件里 `checks`、`failed`、`hard_fail` 什么逻辑？  \n**解答**：软断言 → 收集器 → 过滤器 → 三层分类的完整链条：  \n```python\nchecks = [(True, \"intent=general_chat ✓\"), (False, \"tool 不对\")]\nfailed = [msg for ok, msg in checks if not ok]  # 只取失败消息\n# → [\"tool 不对\"]\n\nhard_fail = sum(1 for r in results\nif not r.passed                          # 没通过\nand not r.message.startswith(\"SKIP:\")    # 但不是 SKIP\nand not r.case.known_issue)              # 也不是已知问题\n```  \n三种不计入硬失败：SKIP（环境缺 key）、KNOWN（已登记待修）、PASS（正常通过）。只有真正意外的失败才让 exit code = 1。  \n---## 三、关键设计决策  \n| 决策 | 结论 |\n|------|------|\n| `action` 来源 | LLM 不参与，`BOUND_ACTION_MAP` 硬编码确定性映射 |\n| case 5 处理 | 保留 known_issue=True，不阻塞 CI，H4 再修 |\n| `return hard_fail` vs `return 1 if hard_fail else 0` | 用户建议直接用 `return hard_fail`，更简洁且保留失败计数 |\n| 测试断言方式 | 软断言 `(bool, str)` 而非 `assert`，确保一个失败不崩全部 |\n| exa_search/tavily_search bound | 从 READ_ONLY → NETWORK，因为要走外网 HTTP |  \n---## 四、文件状态  \n| 文件 | 状态 | 说明 |\n|------|------|------|\n| `agent/tools/registry.py` | ✅ | 新增 BOUND 常量 + `get_tool_bound()`，exa/tavily 分类改为 NETWORK |\n| `agent/main_graph.py` | ✅ | H1 core：`check_bound` 接入 `tool_execute`，用户注释补全 |\n| `agent/_ref_registry.py` | 🗑️ | 已删除（验收通过后清理） |\n| `agent/_ref_main_graph.py` | 🗑️ | 已删除（验收通过后清理） |\n| `test/agent_paths_test.py` | ✅ | 新建，5 条黄金路径，exit 0 |\n| `test/_ref_agent_paths_test.py` | 🗑️ | 已删除（验收通过后清理） |  \n---## 五、下一步  \n```\nH1 check_bound 接入 tool_execute     ✅\nH3 黄金路径回归测试                   ✅\nH2 请求追踪日志                       ⬜ 下一步可选\nH4 路由迭代（case 5 修复）             📌 用 H3 用例驱动\n```  \n**下一任务**：用户选择——H2（结构化 trace 日志）或 H4（用 H3 的 case 5 驱动 router.py prompt 修复）。  \n**协作模式**：Mode A（基础设施）或 Mode E（教学），取决于选哪个任务。"
+    ],
+    "来源文档": "dev_log/260622_阶段6.3_H1_H3_验收与深度答疑.md",
+    "来源路径": "documents/2026/07/dev_log/260622_阶段6.3_H1_H3_验收与深度答疑.md",
+    "父块ID": "dev_log/260622_阶段6.3_H1_H3_验收与深度答疑.md_parent_3",
+    "文档类型": ".md",
+    "出题器": "父块自动出题 (parent_chunk_qa)",
+    "抽样种子": 42
+  }
+]
