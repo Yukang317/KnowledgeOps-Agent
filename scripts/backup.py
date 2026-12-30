@@ -51,6 +51,7 @@ OSS 标准存储约 0.12 元/GB/月。验收标准是「月成本 < 2 元」，
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import os
 import subprocess
@@ -89,6 +90,11 @@ KEEP_OSS_COPIES: int = 7
 # pg_dump 超时（秒）。数据量不大，10 分钟足够；
 # 设超时是为了避免 cron 任务卡死后越堆越多
 PG_DUMP_TIMEOUT: int = 600
+
+# 打包前后指纹校验时跳过的顶层目录。`.minio.sys/` 是 MinIO 自己的内部元数据
+# （usage-cache / usage.json / bloomcycle 等），空闲时也会每十几分钟自动刷新，
+# 算进指纹会在没写入时误报；业务对象目录（personal-assistant/、a-bucket/）都要校验
+FINGERPRINT_SKIP_DIRS: tuple[str, ...] = (".minio.sys",)
 
 
 def make_backup_name(prefix: str, suffix: str) -> str:
@@ -197,16 +203,56 @@ def dump_postgres(output_path: Path) -> dict[str, Any]:
 
 
 
+def snapshot_dir_md5(data_dir: Path) -> dict[str, str]:
+    """计算目录下数据文件的内容指纹：相对路径 → MD5 十六进制串。
+
+    用于 `archive_minio_data()` 打包前后对比，判断打包期间是否有文件被改动。
+    跳过顶层 `.minio.sys/`（MinIO 空闲时也会周期性刷新内部缓存，见
+    `FINGERPRINT_SKIP_DIRS` 注释）；其余文件按内容逐块算 MD5。
+
+    Args:
+        data_dir: MinIO 宿主机数据目录。如：/root/assistant/personal_assistant/data/minio
+
+    Returns:
+        dict[str, str]: 例 {"personal-assistant/documents/2026/07/a.md": "d41d8cd..."}。
+        目录为空时返回 {}。
+    """
+    fingerprint: dict[str, str] = {}
+    # 语法：rglob("*") 递归列出目录下所有路径（文件 + 子目录），sorted 让结果顺序稳定
+    # 此刻值：约 129 个文件里排除 .minio.sys 后约 118 个
+    for path in sorted(data_dir.rglob("*")):
+        # 语法：is_file() 过滤掉目录本身，只对文件算哈希
+        if not path.is_file():
+            continue
+        # 语法：relative_to 得到相对 data_dir 的路径；parts 拆成各级目录名
+        # 此刻值：例 rel.parts = ("personal-assistant", "documents", "2026", ...)
+        # 为什么：用相对路径做 key，不依赖绝对路径；.minio.sys 在 rel.parts[0]
+        rel = path.relative_to(data_dir)
+        if rel.parts and rel.parts[0] in FINGERPRINT_SKIP_DIRS:
+            continue            # 顶层目录在跳过名单里 -> 不算，例 .minio.sys/...
+
+        # 语法：hashlib.md5() 分块喂数据，避免一次性读大文件占内存
+        # 此刻值：MinIO 单个对象最大 50MB（MAX_FILE_SIZE），按 1MB 块读完（一块 1MB 喂给 md5，不一次性读进内存）
+        digest = hashlib.md5()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        # 语法：as_posix() 统一用 "/" 分隔，Windows 上也能和 Linux 结果一致
+        # 此刻值：例 "personal-assistant/documents/2026/07/a.md" → "5d41402a..."
+        fingerprint[rel.as_posix()] = digest.hexdigest()
+    return fingerprint
+
+
 def archive_minio_data(output_path: Path, data_dir: Path) -> dict[str, Any]:
-    """把 MinIO 的数据目录打包成 tar.gz。
+    """把 MinIO 的数据目录打包成 tar.gz，并在打包前后做内容指纹校验。
 
     MinIO 的文件在宿主机上是普通目录结构（docker-compose.yml 里挂的卷），
     所以直接打包目录就行，不用走 MinIO 的 API 一个个下载——
     那样既慢又可能漏掉元数据。
 
-    打包前**必须确认 MinIO 没有正在写入的文件**，否则会打出半截文件。
-    个人自用场景下，凌晨 3 点跑基本不会撞上，风险可以接受；
-    要更严谨的话就在打包前后各算一次目录 MD5 对比。
+    打包前、打包后各算一次数据目录指纹（`snapshot_dir_md5`）；两次不一致
+    说明打包期间有文件在写，包里可能有半截文件 → 删除本次输出并返回失败，
+    避免坏包被上传或被误拿来恢复。
 
     Args:
         output_path: 输出的 tar.gz 路径。
@@ -218,24 +264,52 @@ def archive_minio_data(output_path: Path, data_dir: Path) -> dict[str, Any]:
     # 语法：Path.exists() 判断目录/文件是否存在
     # 此刻值：data_dir=/root/assistant/personal_assistant/data/minio，存在 → 跳过这个分支
     # 为什么：目录不存在时返回失败结果，调用方好汇总，不能抛异常打断整轮备份
-    if not data_dir.exists():   
+    if not data_dir.exists():
         return {
             "ok": False, "path": str(output_path), "size_bytes": 0,
             "error": f"MinIO 数据目录不存在: {data_dir}",
         }
 
     try:
-        # 语法：with 打开 tar.gz 压缩包，退出自动关闭
-        # 此刻值：在 backups/minio_20261225_030005.tar.gz 里写数据
+        # 语法：先取一份「打包前」指纹，字典形式 {相对路径: md5}
+        # 此刻值：约 118 个业务文件（排除 .minio.sys）
+        # 为什么：打包结束后再取一次，两份对比才能发现打包期间有文件被写
+        before = snapshot_dir_md5(data_dir)
+
+        # 语法：tarfile.open(路径, "w:gz") 打开一个「写入模式 + gzip 压缩」的 tar 归档文件；with 退出时自动关闭并刷完数据
+        # 此刻值：output_path = backups/minio_20261229_200904.tar.gz；返回的 tar 是 TarFile 对象（写归档用的句柄）
+        # "w:gz"：w=写，gz=用 gzip 压缩（15MB 目录 → 约 10MB 的包）；恢复时 tar -xzf 能直接解回目录树
         # 为什么：直接打包宿主机挂载目录，不走 MinIO API，避免逐个下载慢和漏元数据
         with tarfile.open(output_path, "w:gz") as tar:
-            # 语法：tar.add(源目录, arcname=包内名字)
-            # 此刻值：包内路径是 "minio/..."，不是 "/root/assistant/.../minio/..."
-            # 为什么：传 arcname 防止把绝对路径写进包里，不然解压时还原一整棵绝对目录树，容易覆盖错位置
+            # 语法：tar.add(源目录, arcname=包内名字) 把整个目录连同所有子目录、文件递归写进归档
+            # 此刻值：data_dir=/root/assistant/personal_assistant/data/minio，data_dir.name="minio" → 包内路径写成 "minio/..."
+            # 为什么：不传 arcname 会把 "/root/..." 绝对路径写进包里，解压时容易还原到错误位置
             tar.add(data_dir, arcname=data_dir.name)
 
+        # 语法：再取一次「打包后」指纹，逐路径比较内容 MD5
+        # 此刻值：正常时 after == before（同一批 118 个文件、同样 MD5）
+        # 为什么：key 新增/删除/内容变化都会体现在 dict 不相等上
+        after = snapshot_dir_md5(data_dir)  # 打包后的指纹；正常时 after == before
+        if after != before:
+            # 语法：集合并集里挑出两次 MD5 不同的路径（含新增、删除）
+            # 此刻值：例 ["personal-assistant/documents/2026/12/新文件.md"]
+            # 新增/删除/内容变了的相对路径列表
+            changed = sorted(
+                p for p in set(before) | set(after)
+                if before.get(p) != after.get(p)
+            )
+            # 语法：missing_ok=True 文件已不存在也不报错
+            # 为什么：变化中被打的包不可信，删掉它，免得被 prune 保留或误恢复
+            output_path.unlink(missing_ok=True)
+            return {
+                "ok": False, "path": str(output_path), "size_bytes": 0,
+                # 只列前 5 个路径，防止日志被大量变更刷屏
+                "error": f"打包期间 MinIO 数据发生变化（{len(changed)} 个文件），"
+                         f"已丢弃本次包: {', '.join(changed[:5])}",
+            }
+
         # 语法：stat().st_size 取文件字节数
-        # 此刻值：例 123456789（约 117MB）
+        # 此刻值：例 11566427（2026-12-29 实测约 12MB）
         # 为什么：把大小回传，main 打印时能直观确认不是 0 字节空包
         size = output_path.stat().st_size
         return {"ok": True, "path": str(output_path), "size_bytes": size, "error": None}
@@ -244,6 +318,8 @@ def archive_minio_data(output_path: Path, data_dir: Path) -> dict[str, Any]:
         # 语法：接住打包过程中的任何异常（磁盘满、权限不足等）
         # 此刻值：exc = PermissionError("...") → str(exc) 进 error 字段
         # 为什么：和 dump_postgres 一样不往外抛，让 MinIO 失败不影响其他步骤
+        # 半截输出文件同样删掉，避免残留不完整包（文件不存在时 missing_ok 忽略）
+        output_path.unlink(missing_ok=True)
         return {"ok": False, "path": str(output_path), "size_bytes": 0, "error": str(exc)}
 
 

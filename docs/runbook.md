@@ -27,15 +27,30 @@ uv run python scripts/backup.py --skip-oss
 - 新增 `backups/pg_YYYYMMDD_HHMMSS.dump`（2026-12-29 实测 245K）与 `backups/minio_YYYYMMDD_HHMMSS.tar.gz`（实测 12M，116 个文件）
 - 本地只保留最近 3 份（`KEEP_LOCAL_COPIES=3`），旧文件自动清理
 
-### 0.3 完整备份（含 OSS，待配置后启用）
+### 0.3 完整备份（含 OSS，2026-12-29 已配置并验证）
 
 ```bash
 uv run python scripts/backup.py
 ```
 
-前置（尚未完成，见待办 #17）：安装 `ossutil` 并 `ossutil config` 配 AK/SK，`.env` 里设 `OSS_ENDPOINT`、`OSS_BUCKET`。cron：`0 3 * * * cd /root/assistant/personal_assistant && .venv/bin/python scripts/backup.py >> logs/backup.log 2>&1`。
+OSS 环境（2026-12-29 已就绪）：
+- bucket `assistant-20261229`，region `cn-hangzhou`（华东1·杭州），endpoint `https://oss-cn-hangzhou-internal.aliyuncs.com`（ECS 内网）；
+- `.env` 已加 `OSS_ENDPOINT` / `OSS_BUCKET`；
+- `ossutil` 2.1.0 已装在 `/usr/local/bin/ossutil`；AK/SK 只存在 `~/.ossutilconfig`（权限 600），不进 `.env`、不进 git；
+- ⚠️ `ossutil config` 的 Endpoint 提示要填真实地址，填空或占位词会报 `lookup <bucket>.Endpoint: no such host`。
 
-> ⚠️ 已知取舍：`archive_minio_data()` 打包时若 MinIO 正在写文件，可能打出半截文件；凌晨 3 点跑基本撞不上。更严谨做法是打包前后算目录校验和对比（见待办 #17）。
+2026-12-29 实测：
+- `uv run python scripts/backup.py` → `pg_dump: OK`、`minio_archive: OK`、`oss_upload:pg_20261229_200533.dump: OK`、`oss_upload:minio_20261229_200534.tar.gz: OK`，退出码 0；
+- `ossutil ls oss://assistant-20261229/backups/` 看到 2 个对象（10,446,478B + 250,212B）；
+- 从 OSS 下载两份到临时目录 MD5 对比与本地一致（`a1df6880…` / `82cac9e4…`）。
+
+定时任务（已写入 root crontab 并启用，2026-12-29 用户确认改为每 3 天一次；cron 按“每月几号”算，月末到月初间隔可能是 1–2 天）：
+```
+0 3 */3 * * cd /root/assistant/personal_assistant && PATH=/usr/local/bin:/usr/bin:/bin .venv/bin/python scripts/backup.py >> logs/backup.log 2>&1
+```
+（`PATH` 显式包含 `/usr/local/bin`，cron 默认 PATH 不含它；`HOME=/root` 由 cron 自动提供，ossutil 靠它找 `~/.ossutilconfig`。）
+
+> ⚠️ 打包完整性：`archive_minio_data()` 打包前后各算一次数据目录指纹（`snapshot_dir_md5`，相对路径 → 文件 MD5，跳过 MinIO 自己周期性刷新的 `.minio.sys/`）。两次不一致说明打包期间有写入 → 删除本次包、该步失败（不上传）、整体退出码 1，次日重试。
 
 ---
 
@@ -87,27 +102,33 @@ uv run python scripts/rebuild_index.py --yes 2>&1 | tee logs/rebuild_$(date +%Y%
 - `--yes` 跳过交互确认（cron 用）
 - 先 `DocumentIndexer()` 初始化自动重建集合 schema + 索引（IVF_FLAT / IP / nlist=1024），再 `reset_collections()`，再逐篇重建
 - 2026-12-29 实测：**67/67 成功，耗时 333.8s，EXIT=0**
-- 运行中终端刷 `httpx: ... POST .../embeddings "HTTP/1.1 200 OK"` 是正常的：每篇文档父子各调一次 embedding（父块一条、子块一条）
-- 逐篇进度 `[i/67] 文件名 -> OK` 走 stdout，经 `| tee` 管道时会被缓冲，**跑完才一次性出来**；想中途看进度用 `grep -c '"200 OK"' logs/rebuild_YYYYMMDD.log`（条数 ÷ 2 = 已完成篇数）
+- 2026-12-30 起：逐篇进度带 `父块/子块` 数并 `flush=True` 实时输出；`httpx` 日志调到 WARNING 不再刷屏（#28）
+- 每篇重建成功后会把实际 `parent_count/child_count` 回写 PG `documents` 台账（#27）；回写失败计入 `ledger_failed` 并返回退出码 1
 - **跑的过程中不要 Ctrl+C**，否则停在「删完了只建一半」的中间状态
 
-### 1.3 验证（三条 + 问答）
+### 1.3 验证（四条 + 问答）
 
 1. **数量**（2026-12-29 实测）：
    - PG `documents` = 67
    - Milvus `parent_chunks` = 301、`child_chunks` = 1339、distinct `doc_path_name` = 67
    - PG 台账与 Milvus `doc_path_name` 双向无差集
    - `embedding_model` 全部 `BAAI/bge-m3`（旧孤儿 `test_rag_doc.txt` 和 2 条 `bge-large-zh-v1.5` 已消失）
+   - 台账块数：`sum(parent_count)=301`、`sum(child_count)=1339`（2026-12-30 对账后与 Milvus 一致）
 2. **索引参数**：`client.describe_index(col, "content_vector_index")` →
    `index_type='IVF_FLAT'`、`metric_type='IP'`、`nlist='1024'`、`state='Finished'`、`pending_index_rows=0`
 3. **问答**：照 `app.py:467-507` 组装 `MilvusVectorStore` + `EmbeddingService` + `BM25Index.build_index`（从 Milvus 拉新 child_chunks）+ `VectorRetriever` + `RRFFusion(k=60)` + `RagService`，调 `svc.query("RAG 里父子分块的父块和子块大小、重叠分别是多少？")`：
    - 实测返回非空 answer（2048/128、512/64），`sources` 含 `docs/阶段5技术方案.md` 等知识库文档，`no_result` 无值，耗时 6966ms
    - 若检索为空会返回 `no_result: True`，说明不是真恢复成功
+4. **台账对账**：
+   ```bash
+   uv run python scripts/reconcile_ledger.py --dry-run
+   ```
+   应输出「不一致 0 篇，PG 有但 Milvus 无 0 篇，Milvus 有但 PG 无 0 篇」
 
 ### 1.4 本次演练发现/踩坑（必看）
 
 - **bug 修复**：`scripts/rebuild_index.py` 的 `rebuild_one` 原先调 `index_document(file_data, filename)` 没传 `object_key`，重建会按当天日期生成 `documents/2026/12/...` 新路径，与 PG 台账 `documents/2026/07/...` 对不上 → 已改为透传 `object_key=object_key`，测试 105/105。
-- **台账块数会过期**：重建脚本不写 PG。PG `documents.parent_count/child_count` 仍是 2026-07 首次入库时的数（合计 322/1553），与重建后 Milvus 实际 301/1339 对不上（58/67 篇有差异）。原因是 2026-12-20 修复了 `split_by_type` 不认 `.md` 导致标题分块从未生效的问题，当前分块更粗。**不影响检索和 ingest verify 新文档**（它对比的是本次 commit 的结果）；但页面/台账显示块数会偏旧。后续可在重建后回写 PG 台账或做对账（记待办）。
+- **台账块数会过期**（已修复）：重建脚本原先不写 PG，PG `documents.parent_count/child_count` 停在 2026-07 首次入库的 322/1553，与重建后 Milvus 实际 301/1339 对不上（58/67 篇有差异）。2026-12-30 #18 已改为重建成功后回写台账，并用 `scripts/reconcile_ledger.py` 修平历史 58 篇，当前两边合计均 301/1339、不一致 0 篇。
 - **app 的 BM25 是启动时从 Milvus 建的**（`app.py:470-494`）：如果 1000 端口有 app 在跑，重建完必须重启 app 才会用新索引。本次演练时 1000 端口无监听。
 - 旧数据：重建前 Milvus 多 1 篇孤儿 `documents/2026/06/test_rag_doc.txt`（PG 无记录）且 2 条 `bge-large-zh-v1.5` 旧向量；drop 集合 + 全量重建后已顺带清理。
 

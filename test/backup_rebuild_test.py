@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -151,6 +152,33 @@ def test_archive_minio_data():
         check("包内用相对路径 minio/...", any(n == "minio/bucket/a.txt" for n in names), True)
         check("包内没有绝对路径", all(not n.startswith("/") and not n.startswith("root/") for n in names), True)
 
+        # 指纹函数：按内容算 MD5，且跳过 .minio.sys 内部缓存目录
+        (data_dir / ".minio.sys").mkdir()
+        (data_dir / ".minio.sys" / "usage.json").write_text("{}", encoding="utf-8")
+        fp = backup.snapshot_dir_md5(data_dir)
+        check("指纹只含业务文件不含 .minio.sys",
+              sorted(fp.keys()), ["bucket/a.txt"])
+        check("指纹是文件内容 md5",
+              fp["bucket/a.txt"], hashlib.md5(b"hello").hexdigest())
+
+        # 打包期间文件被改：返回失败、删掉本次输出、错误信息带变动文件
+        out2 = tmp_path / "minio_20261225_030006.tar.gz"
+        with patch("scripts.backup.snapshot_dir_md5",
+                   side_effect=[{"bucket/a.txt": "old"}, {"bucket/a.txt": "new"}]):
+            res = backup.archive_minio_data(out2, data_dir)
+        check("打包期间有变化 ok=False", res["ok"], False)
+        check("错误信息提到变化", "发生变化" in res["error"], True)
+        check("错误信息带变动文件路径", "bucket/a.txt" in res["error"], True)
+        check("变化时输出包被删除", out2.exists(), False)
+
+        # 打包异常：同样不残留半截输出文件
+        out3 = tmp_path / "minio_20261225_030007.tar.gz"
+        with patch("scripts.backup.tarfile.open", side_effect=OSError("disk full")):
+            res = backup.archive_minio_data(out3, data_dir)
+        check("打包异常 ok=False", res["ok"], False)
+        check("异常信息保留", res["error"], "disk full")
+        check("异常时不残留输出文件", out3.exists(), False)
+
 
 def test_upload_to_oss():
     print("\n[6] upload_to_oss")
@@ -259,7 +287,8 @@ def test_rebuild_all():
         {"object_key": "documents/b.md", "filename": "b.md"},
     ]
 
-    with patch("scripts.rebuild_index.DocumentIndexer") as mock_indexer_cls:
+    with patch("scripts.rebuild_index.DocumentIndexer") as mock_indexer_cls, \
+         patch("scripts.rebuild_index.update_document_chunk_counts") as mock_update:
         res = rebuild.rebuild_all(docs, dry_run=True)
     check("dry-run total=2", res["total"], 2)
     check("dry-run succeeded=0", res["succeeded"], 0)
@@ -267,6 +296,7 @@ def test_rebuild_all():
     check("dry-run elapsed_sec=0.0", res["elapsed_sec"], 0.0)
     check("dry-run failures 为空", res["failures"], [])
     check("dry-run 不创建 DocumentIndexer", mock_indexer_cls.called, False)
+    check("dry-run 不回写台账", mock_update.called, False)
 
     fake_indexer = MagicMock()
     fake_indexer.vector_store = MagicMock()
@@ -278,7 +308,8 @@ def test_rebuild_all():
     fake_minio.download.return_value = b"data"
     with patch("scripts.rebuild_index.DocumentIndexer", return_value=fake_indexer), \
          patch("scripts.rebuild_index.MinioClient", return_value=fake_minio), \
-         patch("scripts.rebuild_index.reset_collections") as mock_reset:
+         patch("scripts.rebuild_index.reset_collections") as mock_reset, \
+         patch("scripts.rebuild_index.update_document_chunk_counts", return_value=1) as mock_update:
         res = rebuild.rebuild_all(docs, dry_run=False)
     check("真实模式 total=2", res["total"], 2)
     check("成功 1 个", res["succeeded"], 1)
@@ -288,6 +319,9 @@ def test_rebuild_all():
     check("reset_collections 复用 indexer.vector_store", mock_reset.call_args.args[0], fake_indexer.vector_store)
     check("最后 flush 一次", fake_indexer.vector_store.flush.call_count, 1)
     check("elapsed_sec 是非负数", res["elapsed_sec"] >= 0, True)
+    check("成功文档回写 PG 台账一次", mock_update.call_count, 1)
+    check("回写传 object_key + 实际父子块数", mock_update.call_args.args, ("documents/a.md", 1, 2))
+    check("无台账回写失败", res["ledger_failed"], 0)
 
 
 # ── backup.py · 用户核心 40% ─────────────────────────────────────
