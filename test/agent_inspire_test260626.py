@@ -65,7 +65,7 @@ def build_mock_llm(*responses: str) -> MagicMock:
 
     call_count = [0]
 
-    def side_effect(_prompt) -> MagicMock:
+    def side_effect(_prompt, **_kwargs) -> MagicMock:
         idx = min(call_count[0], len(responses) - 1)
         content = responses[idx]
         call_count[0] += 1

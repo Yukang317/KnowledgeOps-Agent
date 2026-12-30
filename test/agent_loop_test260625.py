@@ -105,7 +105,7 @@ def build_mock_llm(*responses: str) -> MagicMock:
     
     call_count = [0]
 
-    def side_effect(prompt: str) -> str:
+    def side_effect(prompt: str, **_kwargs) -> str:
         """每次 invoke(prompt) 被调用时，构造一个跟真实invoke返回对象一样的假货"""
         idx = min(call_count[0], len(responses) - 1)
         content = responses[idx]
