@@ -8,6 +8,15 @@
 
 **页面入口**：聊天页 `/` · 灌库任务页 `/ingest` · 监控页 `/monitor` · 健康检查 `/api/health` · 运行指标 `/api/metrics` · 成本 `/api/usage`
 
+## Reviewer 从这里看
+
+- 系统架构与取舍：本文「系统架构」+ [`docs/阶段8技术方案.md`](docs/阶段8技术方案.md)
+- 核心灌库流程规格：[`docs/阶段8.1_切片2_规格.md`](docs/阶段8.1_切片2_规格.md) · [`docs/阶段8.1_长文档提案_规格.md`](docs/阶段8.1_长文档提案_规格.md)
+- 运维与数据一致性：[`docs/runbook.md`](docs/runbook.md)（备份 / 恢复 / 重建 / 对账）
+- 评测证据：[`eval_results/ingest_eval/baseline_20261229.md`](eval_results/ingest_eval/baseline_20261229.md) · [`eval_results/ragas_eval/eval_report_20261230_165452.json`](eval_results/ragas_eval/eval_report_20261230_165452.json)
+- 面试材料：[`docs/面试题卡/`](docs/面试题卡/)
+- 近期开发日志：[`dev_log/`](dev_log/)（历史文档见 [`docs/archive/`](docs/archive/)）
+
 ---
 
 ## 核心能力
@@ -309,11 +318,11 @@ personal_assistant/
 │   ├── backfill_content_hash.py
 │   ├── seed_knowledge_base.py / diary.py / snapshot.py
 ├── test/                       # 离线 mock 单测 + 黄金路径
-├── docs/                       # 技术方案、规格、runbook、审查报告、面试题卡
-├── dev_log/                    # 开发日志
+├── docs/                       # 核心方案 / 规格 / runbook / 面试题卡（历史文档在 docs/archive/）
+├── dev_log/                    # 近期开发日志样例（完整历史本地归档）
 ├── eval_results/               # 灌库评测 / RAGAS 评估结果
-├── logs/                       # app.log / agent_trace.jsonl
-└── memory/MEMORY.md            # 文件式用户记忆
+├── logs/                       # 运行日志（本地生成，不入库）
+└── memory/MEMORY.md            # 运行时生成的用户记忆（本地生成，不入库）
 ```
 
 ---
@@ -359,8 +368,8 @@ personal_assistant/
 
 ## 开发文档
 
-- 技术方案：`docs/阶段5技术方案.md` · `docs/阶段6技术方案.md` · `docs/阶段7技术方案.md` · `docs/阶段8技术方案.md`
-- 规格与 runbook：`docs/阶段8.1_切片1_规格.md` · `docs/阶段8.1_切片2_规格.md` · `docs/阶段8.1_长文档提案_规格.md` · `docs/runbook.md`
-- 代码审查：`docs/审查报告_阶段7_agent层.md` · `docs/审查报告_阶段7_rag_web层.md`
-- 开发日志：`dev_log/`（每阶段记录讨论、踩坑、测试数字）
+- 技术方案：`docs/阶段8技术方案.md`（阶段 5–7 历史方案见 `docs/archive/`）
+- 规格与 runbook：`docs/阶段8.1_切片1_规格.md` · `docs/阶段8.1_切片2_规格.md` · `docs/阶段8.1_长文档提案_规格.md` · `docs/阶段8.1_RAGAS扩评估_规格.md` · `docs/runbook.md`
+- 代码审查：`docs/archive/审查报告_阶段7_agent层.md` · `docs/archive/审查报告_阶段7_rag_web层.md`
+- 开发日志：`dev_log/`（保留近期样例；完整历史本地归档）
 - 当前动态状态：`docs/上次会话成果.md` · 待办：`docs/待办清单_20261225.md`

@@ -21,6 +21,10 @@ logs/
 
 # 临时文件 & 备份
 临时终端输出记录.txt
+临时内容.txt
+ref_loop.md
+step23_rag.py
+rag/*_临时.md
 备份/
 backups/
 docs/CLAUDE备份.md
