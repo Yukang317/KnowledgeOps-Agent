@@ -36,6 +36,8 @@ DEFAULT_MAX_PLAN_STEPS = 5
 REPLAN_RESULT_MAX_CHARS = 500
 # LLM 单次最多可返回的剩余步骤数硬上限；实际还受剩余预算 max_steps - current_step 约束
 REPLAN_MAX_NEW_STEPS = 5
+# 结果长度低于该值（去空白后）视为「空/很短」，才允许 LLM 改写剩余步骤；正常结果只接受 stop
+REPLAN_MIN_RESULT_CHARS = 50
 
 # 重规划 prompt：要求 LLM 输出 action + remaining_steps 的严格 JSON
 REPLAN_SYSTEM_PROMPT = """你是一位**任务执行调度员**（Task Replanner）——每完成一步，你根据真实执行结果决定继续、调整剩余步骤或提前收尾。
@@ -48,15 +50,16 @@ REPLAN_SYSTEM_PROMPT = """你是一位**任务执行调度员**（Task Replanner
 2. 最多返回 {max_new_steps} 步，且「已执行步数 + 返回步数」不得超过 {max_steps} 步
 3. 如果检索结果为空或不相关，可换关键词/换工具重写剩余步骤
 4. 如果已完成步骤的结果已经足够回答用户任务——尤其是简单事实/概念问答——直接返回 action="stop" 提前收尾，不要为了把计划跑完而继续检索
-5. 如果原计划剩余步骤仍然合理（工具选择合适、能覆盖任务），必须**原样返回**：description/tool/input 一字不改、不追加步骤、不改写措辞；只有确实需要调整时才改
-6. 最后一步通常是 tool=null 的「汇总/交付」步骤
-7. tool 只能从上面的可用工具中选择，或填 null
+5. 如果原计划剩余步骤仍然合理（工具选择合适、purpose 对应的目的仍需要、能覆盖用户任务），必须**原样返回**：description/purpose/tool/input 一字不改、不追加步骤、不改写措辞；只有确实需要调整时才改
+6. 不能因为某一步用不到就否定它的 purpose（例如「搜外网做行业对比」是用户“调研”需求的一部分）；判断是否该改时，以每步的 purpose 和用户原始任务为准
+7. 最后一步通常是 tool=null 的「汇总/交付」步骤
+8. tool 只能从上面的可用工具中选择，或填 null
 
 ## 输出格式（严格 JSON，不要其他文字）
 {{
     "action": "continue 或 stop",
     "remaining_steps": [
-        {{"description": "步骤简述（15~40 字）", "tool": "工具名或 null", "input": "传给该步骤的查询/指令文本"}}
+        {{"description": "步骤简述（15~40 字）", "purpose": "这一步要拿到什么、为什么需要", "tool": "工具名或 null", "input": "传给该步骤的查询/指令文本"}}
     ],
     "reason": "一句话说明这样调整的原因"
 }}
@@ -123,9 +126,10 @@ def _format_plan_for_llm(plan: list[dict], current_step: int) -> str:
         # 此刻的值：i < current_step → "已执行"；i == current_step → "下一步"；其余 → "待执行"
         status = "已执行" if i < current_step else ("下一步" if i == current_step else "待执行")
         tool = step.get("tool") or "null（汇总步骤）"
+        purpose = step.get("purpose") or "（未填写）"
         lines.append(
             f"- [{status}] step_id={step.get('step_id', '?')} | {step.get('description', '')} "
-            f"| tool={tool} | input={step.get('input', '')}"
+            f"| purpose={purpose} | tool={tool} | input={step.get('input', '')}"
         )
     return "\n".join(lines)
 
@@ -273,6 +277,28 @@ def _llm_replan(state: MainState, model: BaseChatModel) -> tuple[str, list[dict]
     return _parse_replan_json(raw, current_step, max_steps)
 
 
+# ── 4.5 内部：改写许可判断（结果正常时忽略 LLM 改写）────────────
+
+def _has_rewrite_signal(state: MainState) -> tuple[bool, str]:
+    """判断上一步结果是否有「异常信号」（允许 LLM 改写剩余步骤）。
+
+    信号：最近一步结果 data 去空白后长度 < REPLAN_MIN_RESULT_CHARS（空/很短）。
+    正常结果（≥ 50 字）返回 False：此时只采纳 LLM 的 stop，改写一律忽略。
+
+    Returns:
+        (allowed, reason)；allowed=False 时 reason 说明原因
+    """
+    step_results = state.get(StateField.STEP_RESULTS, [])
+    if not step_results:
+        return False, "无执行结果"
+    last = step_results[-1]
+    data = str(last.get("data", "") or "").strip()
+    if len(data) < REPLAN_MIN_RESULT_CHARS:
+        # 此刻的值例：data="未找到相关内容。"（8 字 < 50）→ 允许改写
+        return True, ""
+    return False, f"上一步结果正常（{len(data)} 字 ≥ {REPLAN_MIN_RESULT_CHARS}），忽略改写"
+
+
 # ── 5. LangGraph 条件边路由键（纯函数，不调 LLM）───────────────
 
 def get_replan_route_key(state: MainState) -> str:
@@ -353,18 +379,30 @@ def task_replan(state: MainState, config: RunnableConfig | None = None) -> dict:
             )
         return {StateField.PLAN_STOP_REASON: "replan_stop"}
 
-    # ④ 合法的 continue → 前缀冻结 + 接新剩余 + 重编号 1..N
+    # ④ 合法的 continue → 先看改写许可：结果正常时忽略改写，按原计划继续
     if action == "continue" and remaining:
+        allowed, deny_reason = _has_rewrite_signal(state)
+        if not allowed:
+            logger.info("task_replan: 忽略 LLM 改写（%s）", deny_reason)
+            if trace_id:
+                trace_plan_replanned(
+                    trace_id, session_id,
+                    action="fallback", steps_before=len(plan), steps_after=len(plan),
+                    changed=False, latency_ms=elapsed_ms, error=deny_reason,
+                )
+            # 返回原 plan（内容未变）：路由键看到 plan 未越界 → continue 原计划下一步
+            return {StateField.PLAN: plan}
+
         # 前缀浅拷贝（每条 dict 复制一份），避免改 step_id 时改到 state 里的原步骤对象
         prefix = [dict(s) for s in plan[:current_step]]
         new_plan = prefix + remaining
         for i, step in enumerate(new_plan, start=1):
             step["step_id"] = i
-        # 是否真的改动了剩余（比较 description/tool/input，用于 trace）
+        # 是否真的改动了剩余（比较 description/purpose/tool/input，用于 trace）
         changed = [
-            (s.get("description", ""), s.get("tool"), s.get("input", "")) for s in remaining
+            (s.get("description", ""), s.get("purpose", ""), s.get("tool"), s.get("input", "")) for s in remaining
         ] != [
-            (s.get("description", ""), s.get("tool"), s.get("input", "")) for s in plan[current_step:]
+            (s.get("description", ""), s.get("purpose", ""), s.get("tool"), s.get("input", "")) for s in plan[current_step:]
         ]
         logger.info("task_replan: LLM 重写剩余步骤（%d → %d 步, changed=%s, %dms）",
                     len(plan) - current_step, len(remaining), changed, elapsed_ms)

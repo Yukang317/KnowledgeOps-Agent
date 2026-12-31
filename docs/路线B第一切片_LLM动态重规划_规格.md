@@ -9,6 +9,10 @@
 
 **目标**：每步执行后，规则允许继续时，用一次 LLM 读取「用户任务 + 当前 plan + 已完成的 step_results」，输出**新的剩余步骤**（可替换、追加、跳过，或直接收尾）。已执行前缀冻结不动；程序负责拼接、重编号、截断与解析失败回退。
 
+**质量约束（2026-12-31 评测后补充）**：
+- 每步带 `purpose`（由 `task_planner` 生成）：说明这一步要拿到什么/为什么需要；replan 时一起给 LLM，避免它凭空重新理解任务意图（如否定“搜外网做对比”）。
+- 改写许可：上一步结果**正常**（data 去空白后 ≥ `REPLAN_MIN_RESULT_CHARS=50` 字）时，**只接受 LLM 的 `stop`**，它的 `continue+改写` 一律忽略、按原计划走下一步；结果为空/很短（<50 字）才接受改写。
+
 「跑通」必须同时满足：
 
 - 每步执行后规则先判短路：`completed / max_steps / step_failed` 命中 → 直接收尾，**不调 LLM**；仅 `continue` 分支调一次 LLM。
@@ -40,6 +44,7 @@ task_planner → task_step_executor → task_replan ─conditional(get_replan_ro
 | `DEFAULT_MAX_PLAN_STEPS` | 5 | 与 `task_planner.py:29` 一致（已有） |
 | `REPLAN_RESULT_MAX_CHARS` | 500 | 喂给 LLM 的每条已完成结果截断长度（字符）；截断处补「…（已截断）」标记；仅用于重规划判断，不交付用户 |
 | `REPLAN_MAX_NEW_STEPS` | 5 | LLM 单次最多可返回的剩余步骤数硬上限；实际还受剩余预算 `max_plan_steps - current_step` 约束，超预算整份作废回退（见 §3.2 第 4 步） |
+| `REPLAN_MIN_RESULT_CHARS` | 50 | 上一步结果去空白后长度 < 50 才视为「空/很短」并允许 LLM 改写剩余步骤 |
 
 ### 3.2 节点流程（`task_replan`）
 
@@ -50,14 +55,14 @@ task_planner → task_step_executor → task_replan ─conditional(get_replan_ro
    - 否则 `("continue", "")`
 2. 规则为 `aggregate` → 写 `plan_stop_reason`，返回（不调 LLM）。
 3. 规则为 `continue` → 调一次 `_llm_replan(state, model)`：
-   - prompt 含：用户原始任务、可用工具列表（`list_tools()`，与 planner 同格式）、当前 plan（`step_id/description/tool/input`，标注已执行 / 待执行）、已完成 `step_results`（每条 data/error 截断到 500 字符）、`current_step`、`max_plan_steps`、剩余步数预算 `max_plan_steps - current_step`。
+   - prompt 含：用户原始任务、可用工具列表（`list_tools()`，与 planner 同格式）、当前 plan（`step_id/description/purpose/tool/input`，标注已执行 / 待执行）、已完成 `step_results`（每条 data/error 截断到 500 字符）、`current_step`、`max_plan_steps`、剩余步数预算 `max_plan_steps - current_step`。
    - 调 `invoke_llm(messages, model=model, session_id=session_id, node_name="task_replan")`（走统一入口：重试/超时/记账；测试 patch `agent.task_replan.get_llm`）。
    - 模型输出严格 JSON：
      ```json
      {
        "action": "continue" | "stop",
        "remaining_steps": [
-         {"description": "15~40 字", "tool": "rag_search | exa_search | tavily_search | null", "input": "查询文本"}
+         {"description": "15~40 字", "purpose": "这一步要拿到什么、为什么需要", "tool": "rag_search | exa_search | tavily_search | null", "input": "查询文本"}
        ],
        "reason": "一句话说明这样调整的原因"
      }
@@ -70,7 +75,7 @@ task_planner → task_step_executor → task_replan ─conditional(get_replan_ro
    - 其余一切情况（非 JSON / 缺字段 / action 非法 / 工具名不合法 / 条数超限 / 异常）→ 返回 `None`（回退）；`action=="continue"` 但剩余为空也按回退处理（矛盾输出不采信）。
 5. 应用结果：
    - `stop` → 返回 `{plan_stop_reason: "replan_stop"}`；
-   - 新剩余 → `new_plan = plan[:current_step] + remaining`（长度已由第 4 步校验 ≤ `max_plan_steps`，无需再截断），重编号 `step_id` 1..N，返回 `{plan: new_plan}`；
+   - 新剩余 → 先看改写许可 `_has_rewrite_signal(state)`：上一步结果正常（≥ 50 字）→ 忽略改写，返回 `{plan: 原 plan}` 按原计划继续（trace 记 action=fallback + error 原因）；结果为空/很短 → `new_plan = plan[:current_step] + remaining`（长度已校验 ≤ `max_plan_steps`），重编号 `step_id` 1..N，返回 `{plan: new_plan}`；
    - 回退 → 返回 `{}`（旧 plan 原样继续下一步）。
 6. trace：`trace.py` 新增 `trace_plan_replanned(trace_id, session_id, *, action, steps_before, steps_after, changed, latency_ms, error="")`；节点在有 `trace_id` 时写一条（回退也写，`error` 记原因）。
 
@@ -107,6 +112,11 @@ task_planner → task_step_executor → task_replan ─conditional(get_replan_ro
 | `action=continue` 但剩余为空 | 回退 |
 | 一次 replan 只调 1 次 LLM；`get_replan_route_key` 不调 LLM | 调用次数断言 |
 | `task_planner` 重置 `plan_stop_reason` | 返回里含 `plan_stop_reason: ""` |
+| planner 解析保留 `purpose` / 缺省补 `""` | `_parse_plan_json` 返回步骤含 purpose |
+| replan prompt 展示每步 `purpose`；新剩余保留 purpose | prompt 含 purpose 文本；新 plan 步骤含 purpose |
+| 上一步结果正常（≥50 字）+ LLM 改写 | 忽略改写：plan 不变、路由仍 continue、trace fallback+error |
+| 上一步结果为空/很短 + LLM 改写 | 接受改写 |
+| 上一步结果正常 + LLM stop | 接受 stop（写 replan_stop） |
 
 ### 5.2 回归
 

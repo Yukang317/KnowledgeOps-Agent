@@ -36,8 +36,8 @@ CASES_PATH = EVAL_DIR / "cases.json"
 
 
 def _tuple_key(step: dict) -> tuple:
-    """把 step 压成 (description, tool, input) 元组，便于比较剩余步骤是否改动。"""
-    return (step.get("description", ""), step.get("tool"), step.get("input", ""))
+    """把 step 压成 (description, purpose, tool, input) 元组，便于比较剩余步骤是否改动。"""
+    return (step.get("description", ""), step.get("purpose", ""), step.get("tool"), step.get("input", ""))
 
 
 def build_state(case: dict) -> dict:
@@ -60,7 +60,7 @@ def judge(expected: str, action: str, old_plan: list[dict], current_step: int,
 
     keep    → action=continue 且剩余步骤未改动
     stop    → action=stop
-    skip    → action=continue 且新 plan 剩余步数 < 旧剩余步数
+    skip    → action=stop（提前收尾）或 action=continue 且新 plan 剩余步数 < 旧剩余步数
     rewrite → action=continue 且剩余步骤有改动
     fallback 一律判 fail（LLM 输出不可用）
     """
@@ -75,7 +75,7 @@ def judge(expected: str, action: str, old_plan: list[dict], current_step: int,
     elif expected == "keep":
         ok = action == "continue" and not changed
     elif expected == "skip":
-        ok = action == "continue" and len(new_remaining) < len(old_remaining)
+        ok = action == "stop" or (action == "continue" and len(new_remaining) < len(old_remaining))
     elif expected == "rewrite":
         ok = action == "continue" and changed
     else:

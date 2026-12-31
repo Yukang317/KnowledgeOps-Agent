@@ -14,7 +14,7 @@ import sys
 from unittest.mock import MagicMock, patch
 
 from agent.state import MainState, StateField
-from agent.task_planner import task_planner
+from agent.task_planner import _parse_plan_json, task_planner
 from agent.task_replan import build_replan_messages, get_replan_route_key, task_replan
 
 
@@ -471,6 +471,139 @@ def check_fallback_trace_error_nonempty() -> tuple[bool, str]:
     return True, "回退 trace 带 action=fallback 且 error 非空 ✓"
 
 
+# ── 做法 3：每步 purpose（planner 留下目的，replan 带上）──────────
+
+def check_planner_purpose_saved() -> tuple[bool, str]:
+    """planner 解析 JSON 时保留 purpose；旧输出缺 purpose 时补空串（向后兼容）。"""
+    raw = json.dumps({"steps": [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search", "input": "q1",
+         "purpose": "看项目自身的设计与实现"},
+        {"step_id": 2, "description": "搜外网", "tool": "exa_search", "input": "q2"},
+    ]}, ensure_ascii=False)
+    steps = _parse_plan_json(raw, fallback_question="q", max_steps=5)
+    if len(steps) != 2:
+        return False, f"期望 2 步，实际 {len(steps)}"
+    if steps[0].get("purpose") != "看项目自身的设计与实现":
+        return False, f"第 1 步 purpose 未保留: {steps[0]}"
+    if steps[1].get("purpose") != "":
+        return False, f"缺省 purpose 应为空串: {steps[1]}"
+    return True, "planner 保留 purpose，缺省补空串 ✓"
+
+
+def check_replan_prompt_shows_purpose() -> tuple[bool, str]:
+    """重规划 prompt 里每一步带上 purpose，供 LLM 判断是否仍需调整。"""
+    purpose = "去外网找行业做法，与第 1 步查本项目形成对比"
+    state = build_state(**{StateField.PLAN: [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search", "input": "q1",
+         "purpose": "看项目自身的设计"},
+        {"step_id": 2, "description": "搜外网", "tool": "exa_search", "input": "q2",
+         "purpose": purpose},
+    ]})
+    text = build_replan_messages(state)[1].content
+    if purpose not in text:
+        return False, f"prompt 中未出现 purpose: {purpose!r}"
+    return True, "replan prompt 包含每步 purpose ✓"
+
+
+def check_llm_remaining_keeps_purpose() -> tuple[bool, str]:
+    """LLM 返回的新剩余步骤带 purpose → 写入新 plan 时保留。"""
+    state = build_state(**{
+        StateField.PLAN: [
+            {"step_id": 1, "description": "查知识库", "tool": "rag_search", "input": "q1",
+             "purpose": "查项目"},
+            {"step_id": 2, "description": "搜外网", "tool": "exa_search", "input": "q2",
+             "purpose": "对比行业"},
+        ],
+        StateField.CURRENT_STEP: 1,
+    })
+    content = json.dumps({"action": "continue", "remaining_steps": [
+        {"description": "搜外网最佳实践", "tool": "exa_search", "input": "best practice",
+         "purpose": "补齐外部行业做法"},
+    ], "reason": "微调措辞"}, ensure_ascii=False)
+    result, _, _ = _run_with_llm(state, content=content)
+    new_plan = result.get(StateField.PLAN) or []
+    if len(new_plan) != 2:
+        return False, f"期望 2 步，实际 {new_plan}"
+    if new_plan[1].get("purpose") != "补齐外部行业做法":
+        return False, f"新剩余 purpose 丢失: {new_plan[1]}"
+    return True, "新剩余步骤保留 purpose ✓"
+
+
+# ── 做法 1b：结果正常时忽略改写（stop 仍接受）──────────────────
+
+HEALTHY_DATA = "RRF（Reciprocal Rank Fusion）用 1/(k+rank) 对多路检索结果加权求和，k 常用 60；不需要归一化分数。" * 2
+
+
+def check_rewrite_blocked_when_result_normal() -> tuple[bool, str]:
+    """上一步结果正常（非空且 ≥50 字）→ LLM 的改写被忽略，旧 plan 原样继续。"""
+    state = build_state(**{StateField.STEP_RESULTS: [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search",
+         "success": True, "data": HEALTHY_DATA, "error": ""},
+    ]})
+    content = json.dumps({"action": "continue", "remaining_steps": [
+        {"description": "改写后的步骤", "tool": "exa_search", "input": "changed", "purpose": "改"},
+    ], "reason": "想改"}, ensure_ascii=False)
+    result, _, _ = _run_with_llm(state, content=content)
+    merged = {**state, **result}
+    if merged[StateField.PLAN] != state[StateField.PLAN]:
+        return False, f"正常结果应忽略改写（plan 不变），实际 {result}"
+    result = result if StateField.PLAN in result else {}
+    route = get_replan_route_key({**state, **result})
+    if route != "continue":
+        return False, f"忽略改写后应继续原计划，路由={route}"
+    return True, "结果正常 → 忽略改写，原计划继续 ✓"
+
+
+def check_rewrite_allowed_when_result_empty() -> tuple[bool, str]:
+    """上一步结果为空（<50 字）→ 改写被接受。"""
+    state = build_state(**{StateField.STEP_RESULTS: [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search",
+         "success": True, "data": "未找到相关内容。", "error": ""},
+    ]})
+    content = json.dumps({"action": "continue", "remaining_steps": [
+        {"description": "换关键词重搜", "tool": "exa_search", "input": "new query", "purpose": "重搜"},
+    ], "reason": "结果为空"}, ensure_ascii=False)
+    result, _, _ = _run_with_llm(state, content=content)
+    new_plan = result.get(StateField.PLAN) or []
+    if len(new_plan) != 2 or new_plan[1]["description"] != "换关键词重搜":
+        return False, f"结果为空时应接受改写，实际 {result}"
+    return True, "结果为空/很短 → 接受改写 ✓"
+
+
+def check_stop_allowed_when_result_normal() -> tuple[bool, str]:
+    """结果正常时 LLM 返回 stop 仍然接受（提前收尾不被门控拦）。"""
+    state = build_state(**{StateField.STEP_RESULTS: [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search",
+         "success": True, "data": HEALTHY_DATA, "error": ""},
+    ]})
+    content = json.dumps({"action": "stop", "remaining_steps": [], "reason": "信息已够"},
+                         ensure_ascii=False)
+    result, _, _ = _run_with_llm(state, content=content)
+    if result.get(StateField.PLAN_STOP_REASON) != "replan_stop":
+        return False, f"正常结果下的 stop 应被接受，实际 {result}"
+    return True, "结果正常时 stop 仍接受 ✓"
+
+
+def check_rewrite_blocked_trace_error() -> tuple[bool, str]:
+    """忽略改写时 trace 写 action=fallback 且 error 非空。"""
+    state = build_state(**{
+        StateField.TRACE_ID: "t-1",
+        StateField.STEP_RESULTS: [
+            {"step_id": 1, "description": "查知识库", "tool": "rag_search",
+             "success": True, "data": HEALTHY_DATA, "error": ""},
+        ],
+    })
+    content = json.dumps({"action": "continue", "remaining_steps": [
+        {"description": "改写", "tool": "exa_search", "input": "x", "purpose": "y"},
+    ], "reason": "z"}, ensure_ascii=False)
+    with patch("agent.task_replan.trace_plan_replanned") as m_trace:
+        result, _, _ = _run_with_llm(state, content=content, trace_mock=m_trace)
+    kw = m_trace.call_args.kwargs if m_trace.call_args else {}
+    if kw.get("action") != "fallback" or not kw.get("error"):
+        return False, f"trace 字段不对: {kw}"
+    return True, "忽略改写 trace 有 action=fallback + error ✓"
+
+
 CASES = [
     ("rule_completed", check_rule_completed),
     ("rule_max_steps", check_rule_max_steps),
@@ -497,6 +630,13 @@ CASES = [
     ("max_new_steps_cap", check_max_new_steps_cap),
     ("rule_priority_completed_first", check_rule_priority_completed_first),
     ("fallback_trace_error_nonempty", check_fallback_trace_error_nonempty),
+    ("planner_purpose_saved", check_planner_purpose_saved),
+    ("replan_prompt_shows_purpose", check_replan_prompt_shows_purpose),
+    ("llm_remaining_keeps_purpose", check_llm_remaining_keeps_purpose),
+    ("rewrite_blocked_when_result_normal", check_rewrite_blocked_when_result_normal),
+    ("rewrite_allowed_when_result_empty", check_rewrite_allowed_when_result_empty),
+    ("stop_allowed_when_result_normal", check_stop_allowed_when_result_normal),
+    ("rewrite_blocked_trace_error", check_rewrite_blocked_trace_error),
 ]
 
 
