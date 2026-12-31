@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 from agent.state import MainState, StateField
 from agent.task_planner import task_planner
-from agent.task_replan import get_replan_route_key, task_replan
+from agent.task_replan import build_replan_messages, get_replan_route_key, task_replan
 
 
 # ── 辅助 ──────────────────────────────────────────────────────────
@@ -354,6 +354,123 @@ def check_trace_event_written() -> tuple[bool, str]:
     return True, "trace_plan_replanned 写入 1 条 ✓"
 
 
+# ── 审查补充：评审发现的边界用例 ──────────────────────────────
+
+def check_error_truncated_in_prompt() -> tuple[bool, str]:
+    """step_results 的 error 同样截断到 REPLAN_RESULT_MAX_CHARS（补「…（已截断）」）。"""
+    state = build_state(**{StateField.STEP_RESULTS: [
+        {"step_id": 1, "description": "查知识库", "tool": "rag_search",
+         "success": False, "data": "ok", "error": "x" * 2000},
+    ]})
+    msgs = build_replan_messages(state)
+    text = msgs[0].content + msgs[1].content
+    if "x" * 501 in text:
+        return False, "error 未截断（出现 501 个连续 x）"
+    if "…（已截断）" not in text:
+        return False, "截断缺少标记"
+    return True, "error 截断到 500 + 标记 ✓"
+
+
+def check_bad_plan_state_fallback() -> tuple[bool, str]:
+    """state 里 plan 元素不是 dict（脏检查点）→ 组装 prompt 抛错也按回退处理，不冒泡。"""
+    state = build_state(**{
+        StateField.PLAN: [
+            {"step_id": 1, "description": "步骤1", "tool": "rag_search", "input": "q1"},
+            "oops",
+        ],
+        StateField.CURRENT_STEP: 1,
+    })
+    try:
+        result, _, _ = _run_with_llm(state, content="{}")
+    except Exception as e:
+        return False, f"异常冒泡了: {type(e).__name__}: {e}"
+    if result != {}:
+        return False, f"期望回退 {{}}，实际 {result}"
+    return True, "脏 state 组装异常 → 回退 {} ✓"
+
+
+def check_get_llm_error_fallback() -> tuple[bool, str]:
+    """get_llm() 初始化抛错 → 回退 {}，不进 invoke_llm。"""
+    state = build_state()
+    with patch("agent.task_replan.get_llm", side_effect=RuntimeError("no key")) as m_llm, \
+         patch("agent.task_replan.invoke_llm") as m_inv, \
+         patch("agent.task_replan.trace_plan_replanned"):
+        try:
+            result = task_replan(state)
+        except Exception as e:
+            return False, f"异常冒泡了: {type(e).__name__}: {e}"
+    if result != {}:
+        return False, f"期望回退 {{}}，实际 {result}"
+    if m_inv.call_count != 0:
+        return False, "get_llm 抛错后不应再调 invoke_llm"
+    return True, "get_llm 抛错 → 回退 {} ✓"
+
+
+def check_code_fence_json_parsed() -> tuple[bool, str]:
+    """```json 代码块包裹的输出能正确剥离并解析。"""
+    state = build_state()
+    content = "```json\n" + json.dumps(
+        {"action": "stop", "remaining_steps": [], "reason": "够了"}, ensure_ascii=False
+    ) + "\n```"
+    result, _, _ = _run_with_llm(state, content=content)
+    if result.get(StateField.PLAN_STOP_REASON) != "replan_stop":
+        return False, f"期望 replan_stop，实际 {result}"
+    return True, "```json 包裹可解析 ✓"
+
+
+def check_max_new_steps_cap() -> tuple[bool, str]:
+    """硬上限 REPLAN_MAX_NEW_STEPS=5：max_steps=10/current=1 时剩余预算虽 9，但 6 条仍应回退。"""
+    plan = [{"step_id": i, "description": f"步骤{i}", "tool": "rag_search", "input": f"q{i}"}
+            for i in range(1, 4)]
+    state = build_state(**{StateField.PLAN: plan, StateField.CURRENT_STEP: 1,
+                           StateField.MAX_PLAN_STEPS: 10})
+    remaining = [{"description": f"新{i}", "tool": "rag_search", "input": f"n{i}"}
+                 for i in range(1, 7)]
+    content = json.dumps({"action": "continue", "remaining_steps": remaining, "reason": "?"},
+                         ensure_ascii=False)
+    result, _, _ = _run_with_llm(state, content=content)
+    if result != {}:
+        return False, f"期望回退 {{}}，实际 {result}"
+    return True, "REPLAN_MAX_NEW_STEPS=5 硬上限生效（6 条回退）✓"
+
+
+def check_rule_priority_completed_first() -> tuple[bool, str]:
+    """规则优先级：completed 先于 step_failed（plan 跑完且最后一步失败 → completed）。"""
+    state = build_state(**{
+        StateField.PLAN: [
+            {"step_id": 1, "description": "步骤1", "tool": "rag_search", "input": "q1"},
+            {"step_id": 2, "description": "步骤2", "tool": None, "input": "q2"},
+        ],
+        StateField.CURRENT_STEP: 2,
+        StateField.STEP_RESULTS: [
+            {"step_id": 1, "success": True, "data": "a", "error": ""},
+            {"step_id": 2, "success": False, "data": "", "error": "boom"},
+        ],
+    })
+    with patch("agent.task_replan.get_llm") as m_llm:
+        result = task_replan(state)
+    if result.get(StateField.PLAN_STOP_REASON) != "completed":
+        return False, f"期望 completed，实际 {result}"
+    if m_llm.call_count != 0:
+        return False, "规则短路不应调 LLM"
+    return True, "completed 优先级高于 step_failed ✓"
+
+
+def check_fallback_trace_error_nonempty() -> tuple[bool, str]:
+    """回退路径 trace 的 action=fallback 且 error 非空。"""
+    state = build_state(**{StateField.TRACE_ID: "t-1"})
+    with patch("agent.task_replan.trace_plan_replanned") as m_trace:
+        result, _, _ = _run_with_llm(state, content="garbage", trace_mock=m_trace)
+    if result != {}:
+        return False, f"期望回退 {{}}，实际 {result}"
+    if m_trace.call_count != 1:
+        return False, f"期望 trace 1 条，实际 {m_trace.call_count}"
+    kw = m_trace.call_args.kwargs
+    if kw.get("action") != "fallback" or not kw.get("error"):
+        return False, f"fallback trace 字段不对: {kw}"
+    return True, "回退 trace 带 action=fallback 且 error 非空 ✓"
+
+
 CASES = [
     ("rule_completed", check_rule_completed),
     ("rule_max_steps", check_rule_max_steps),
@@ -373,6 +490,13 @@ CASES = [
     ("route_key_pure_no_llm", check_route_key_pure_no_llm),
     ("fallback_route_still_continue", check_fallback_route_still_continue),
     ("trace_event_written", check_trace_event_written),
+    ("error_truncated_in_prompt", check_error_truncated_in_prompt),
+    ("bad_plan_state_fallback", check_bad_plan_state_fallback),
+    ("get_llm_error_fallback", check_get_llm_error_fallback),
+    ("code_fence_json_parsed", check_code_fence_json_parsed),
+    ("max_new_steps_cap", check_max_new_steps_cap),
+    ("rule_priority_completed_first", check_rule_priority_completed_first),
+    ("fallback_trace_error_nonempty", check_fallback_trace_error_nonempty),
 ]
 
 

@@ -144,7 +144,7 @@ def _format_results_for_llm(step_results: list[dict]) -> str:
             lines.append(f"- 结果: {_truncate_result(data)}")
         err = str(r.get("error", "")).strip()
         if err:
-            lines.append(f"- 错误: {err}")
+            lines.append(f"- 错误: {_truncate_result(err)}")   # 同 data，防长 traceback 撑爆 prompt
         lines.append("")
     return "\n".join(lines).strip()
 
@@ -252,9 +252,9 @@ def _parse_replan_json(
 # ── 4. 内部：调 LLM ───────────────────────────────────────────
 
 def _llm_replan(state: MainState, model: BaseChatModel) -> tuple[str, list[dict] | None, str]:
-    """调一次 LLM 做重规划；任何异常都转成 ("fallback", None, 原因) 交给调用方回退。"""
-    messages = build_replan_messages(state)
+    """调一次 LLM 做重规划；任何异常（含组装 prompt 出错）都转成 ("fallback", None, 原因)。"""
     try:
+        messages = build_replan_messages(state)   # 放 try 内：脏 state 组装报错也要回退而不是冒泡
         # 走统一入口：重试 + 超时 + 熔断 + 记账（node_name 用于 llm_usage 归因）
         response = invoke_llm(
             messages,
@@ -324,7 +324,18 @@ def task_replan(state: MainState, config: RunnableConfig | None = None) -> dict:
     current_step = state.get(StateField.CURRENT_STEP, 0)
     session_id = state.get(StateField.SESSION_ID, "")
     trace_id = state.get(StateField.TRACE_ID, "")
-    model = get_llm()            # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
+    # 进程内 LLM 单例（测试时 patch 本模块 get_llm）；初始化失败也按回退处理
+    try:
+        model = get_llm()
+    except Exception as e:
+        logger.error("task_replan: 获取 LLM 失败，回退旧计划: %s", e)
+        if trace_id:
+            trace_plan_replanned(
+                trace_id, session_id,
+                action="fallback", steps_before=len(plan), steps_after=len(plan),
+                changed=False, latency_ms=0, error=f"get_llm 异常: {e}",
+            )
+        return {}
 
     # ② 规则未命中 → 调 1 次 LLM 重规划
     t0 = time.monotonic()
