@@ -11,14 +11,11 @@ from agent.tools.base import ToolContext, ToolResult
 from agent.tools.rag_search import rag_search
 from agent.tools.web_search import exa_search, tavily_search
 
+# BOUND 能力分类常量统一在 agent/bound.py 定义（注册表声明 → check_tool_call 按白名单判定）
+from agent.bound import BOUND_READ_ONLY, BOUND_NETWORK, BOUND_WRITE
+
 # 工具函数类型：接收 ToolContext + 输入字符串，返回 ToolResult
 ToolFunc = Callable[[ToolContext, str], ToolResult]
-
-# BOUND 安全分类常量 —— 注册表和 bound.py 共用同一套字符串
-# main_graph.tool_execute 会根据分类映射到不同的 action 描述
-BOUND_READ_ONLY = "READ_ONLY"   # 只读内部数据（Milvus/PG），不碰外网
-BOUND_NETWORK = "NETWORK"       # 需要发 HTTP 请求的外部搜索
-BOUND_WRITE = "WRITE"           # 会写文件/数据库（预留，阶段 6.4+ 用）
 
 
 
@@ -105,8 +102,8 @@ def get_tool(name: str) -> ToolFunc:
 def get_tool_bound(name: str) -> str:
     """根据工具名获取 BOUND 安全分类。
 
-    Harness 用途：tool_execute 在执行工具前先查分类，
-    再决定用什么 action 描述去调 check_bound()。
+    Harness 用途：tool_execute / task_step_executor / inspire_diverge 在执行工具前
+    先查分类，再交给 bound.check_tool_call() 做能力白名单 + 入参路径检查。
 
     Args:
         name: 工具名称（TOOLS 字典的 key）

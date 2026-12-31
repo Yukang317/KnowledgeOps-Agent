@@ -169,7 +169,7 @@ def run_context_test(case: ContextTestCase) -> ContextTestResult:
              patch("agent.nodes.load_context.invoke_llm") as mock_invoke, \
              patch("agent.nodes.load_context.apply_history_budget") as mock_hist, \
              patch("agent.nodes.memory_update.truncate_memory") as mock_truncate:
-            result = load_context(state, model=build_mock_llm("unused"))
+            result = load_context(state)
 
         if StateField.HISTORY_MESSAGES not in result:
             return ContextTestResult(case, False, "缺少 history_messages")

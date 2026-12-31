@@ -7,7 +7,7 @@
 设计原则：
   - 不调真实 LLM、不连数据库、不走网络 → 纯 mock，秒级跑完
   - 直接测试 task_planner / task_step_executor / task_replan / task_aggregate
-  - 用 unittest.mock.patch 替换 get_tool / check_bound / model.invoke / save_message
+  - 用 unittest.mock.patch 替换 get_tool / check_tool_call / get_llm / save_message
 
 覆盖场景（对应 docs/阶段7.1技术方案.md §8.1）：
   1. _parse_plan_json 正常 JSON
@@ -95,7 +95,7 @@ def _executor_patches():
     """task_step_executor 常用 mock 组合。"""
     with patch("agent.task_step_executor.get_tool", side_effect=build_mock_tool_factory()), \
          patch("agent.task_step_executor.get_tool_bound", return_value="READ_ONLY"), \
-         patch("agent.task_step_executor.check_bound", return_value=(True, "")):
+         patch("agent.task_step_executor.check_tool_call", return_value=(True, "")):
         yield
 
 
@@ -180,7 +180,7 @@ def run_plan_test(case: PlanTestCase) -> PlanTestResult:
         })
 
         with patch("agent.task_step_executor.get_tool_bound", return_value="READ_ONLY"), \
-             patch("agent.task_step_executor.check_bound", return_value=(False, "模拟 BOUND 拒绝")):
+             patch("agent.task_step_executor.check_tool_call", return_value=(False, "模拟 BOUND 拒绝")):
             exec_result = task_step_executor(state)
 
         step_results = exec_result.get(StateField.STEP_RESULTS, [])
@@ -255,8 +255,9 @@ def run_plan_test(case: PlanTestCase) -> PlanTestResult:
             StateField.PLAN_STOP_REASON: "completed",
         })
 
-        with patch("agent.task_aggregate.save_message"):
-            result = task_aggregate(state, model=mock_llm)
+        with patch("agent.task_aggregate.save_message"), \
+             patch("agent.task_aggregate.get_llm", return_value=mock_llm):
+            result = task_aggregate(state)
 
         final = result.get(StateField.FINAL_RESPONSE, "")
         required_titles = ("## 任务目标", "## 执行摘要", "## 交付物", "## 参考来源")

@@ -9,13 +9,23 @@ BOUND 约束层专项测试 — 纯逻辑、无外部依赖、秒级跑完
   2. DANGER_ZONES：明显路径引用 → 拒绝（/etc/、~/.ssh/、/root/.ssh/、../、data/、备份/、.env、.key）
   3. DANGER_ZONES：正常提问零误拦（config.env、data 目录、备份流程、URL 里的 /etc/）
   4. check_path：真实路径展开后精确判定（~、../、.env 后缀）
-  5. check_bound 放行正常工具调用
+  5. check_tool_call：真实能力白名单（READ_ONLY/NETWORK 放行，WRITE/未知拒绝）+ 真实入参检查
+  6. realpath 规范化：/tmp/../etc/passwd、/root/./.ssh/id_rsa 等绕过写法被拦
 """
 
 import os
 import sys
 
-from agent.bound import BOUND, check_bound, check_path, get_bound_summary
+from agent.bound import (
+    BOUND,
+    BOUND_NETWORK,
+    BOUND_READ_ONLY,
+    BOUND_WRITE,
+    check_bound,
+    check_path,
+    check_tool_call,
+    get_bound_summary,
+)
 
 passed = 0
 failed = 0
@@ -94,7 +104,31 @@ check("放行 项目 README", path_allowed("README.md"), True)
 check("放行 datax/ 目录（前缀不对）", path_allowed("datax/file.txt"), True)
 check("放行 空路径", path_allowed(""), True)
 
-print("\n5. 其他")
+print("\n5. check_tool_call（能力白名单 + 真实入参）")
+check("READ_ONLY 正常入参放行",
+      check_tool_call("rag_search", BOUND_READ_ONLY, "什么是 RAG")[0], True)
+check("NETWORK 正常入参放行",
+      check_tool_call("exa_search", BOUND_NETWORK, "最新 AI 新闻")[0], True)
+check("WRITE 能力默认拒绝",
+      check_tool_call("write_file", BOUND_WRITE, "把内容写到 notes.md")[0], False)
+check("未知能力默认拒绝",
+      check_tool_call("future_tool", "UNKNOWN", "随便")[0], False)
+check("READ_ONLY 危险入参拒绝",
+      check_tool_call("rag_search", BOUND_READ_ONLY, "读取 /etc/passwd")[0], False)
+write_ok, write_reason = check_tool_call("write_file", BOUND_WRITE, "随便")
+check("WRITE 拒绝文案指出能力未授权", "CAPABILITY" in (write_reason or ""), True)
+
+print("\n6. realpath 规范化（入参路径 token 展开后判定）")
+check("拦截 /tmp/../etc/passwd",
+      allowed("调用工具:rag_search 读取数据", "读取 /tmp/../etc/passwd"), False)
+check("拦截 /root/./.ssh/id_rsa",
+      allowed("调用工具:rag_search 读取数据", "看看 /root/./.ssh/id_rsa"), False)
+check("拦截 data/../data/x.txt",
+      allowed("调用工具:rag_search 读取数据", "总结 data/../data/x.txt"), False)
+check("放行普通相对路径 docs/README.md",
+      allowed("调用工具:rag_search 读取数据", "看看 docs/README.md"), True)
+
+print("\n7. 其他")
 summary = get_bound_summary()
 check("约束摘要包含铁律", "回复必须使用中文" in summary, True)
 check("DANGER_ZONES 数量不变", len(BOUND["DANGER_ZONES"]), 6)

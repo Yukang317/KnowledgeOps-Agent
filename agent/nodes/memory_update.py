@@ -8,8 +8,8 @@
 全自动写回在验证稳定后开启。
 """
 
-from __future__ import annotations
 
+from langchain_core.runnables import RunnableConfig
 import tempfile
 import threading
 
@@ -24,7 +24,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from agent.state import MainState, StateField
 from agent.context_budget import trim_to_char_budget   # 阶段 7.2：LLM 摘要失败时的硬裁剪兜底
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 
 import logging
@@ -78,8 +78,6 @@ SUMMARIZE_USER_TEMPLATE = """以下 MEMORY.md 已超长，请压缩重写：
 {memory_content}
 
 请直接输出压缩后的 MEMORY.md："""
-
-
 
 
 # ── bullet 相似度去重 ─────────────────────────────────────────
@@ -364,8 +362,6 @@ def merge_patch_into_memory(current_memory: str, patches: list[dict[str, str]], 
     # 合并后控制 MEMORY.md 长度，避免每轮对话都把上下文撑大
     return truncate_memory(merged, model=model)
 
-
-
 def summarize_memory_with_llm(content: str, model: BaseChatModel, max_chars: int = MAX_MEMORY_CHARS) -> str:
     """调用 LLM 把超长 MEMORY.md 压缩重写。
 
@@ -473,23 +469,23 @@ def write_memory_file(content: str, path: str = MEMORY_PATH) -> None:
     #     f.write(content)
 
 
-def memory_update(state: MainState, model: BaseChatModel) -> dict:
+def memory_update(state: MainState, config: RunnableConfig | None = None) -> dict:
     """LangGraph 记忆更新节点：抽取补丁 → 合并 → 写回 MEMORY.md。
 
     读取 State 中的 user_question、final_response、memory_context，
     调用 extract_memory_patch 判断是否有增量，有则合并写回。
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
 
     阶段 6.2 起步策略：auto_apply=True 时直接写盘；
     否则将 pending_patch 写入 State 等待确认（半自动）。
 
     Args:
         state: 当前 MainState，需含 user_question / final_response / memory_context
-        model: LangChain ChatModel 实例
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: 含 MEMORY_CONTEXT（更新后）和可选的 MEMORY_PENDING_PATCH 字段
     """
-    # TODO(human): 取 state 数据 → extract → merge → write → 返回更新后的 memory_context
     # 1. 从 State 取本轮数据（load_context / result_synthesis 已写入）
     user_input = state.get(StateField.USER_QUESTION, "")
     assistant_reply = state.get(StateField.FINAL_RESPONSE, "")
@@ -497,6 +493,7 @@ def memory_update(state: MainState, model: BaseChatModel) -> dict:
 
 
     try:
+        model = get_llm()           # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
         disk_memory = ""            # 后台memory更新时写盘用的全文
         if os.path.exists(MEMORY_PATH):
             with open(MEMORY_PATH, "r", encoding="utf-8") as f:

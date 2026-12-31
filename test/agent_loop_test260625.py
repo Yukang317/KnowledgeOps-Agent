@@ -7,7 +7,7 @@
 设计原则：
   - 不调真实 LLM、不连数据库、不走网络 → 纯 mock，秒级跑完
   - 直接测试 tool_execute 函数（单元测试），不跑完整 Graph
-  - 用 unittest.mock.patch 替换 get_tool / get_llm / check_bound / get_tool_bound
+  - 用 unittest.mock.patch 替换 get_tool / get_llm / check_tool_call / get_tool_bound
 
 覆盖场景：
   1. 结果充分 → 1 轮，enough_information
@@ -160,7 +160,7 @@ def run_loop_test(case: LoopTestCase) -> LoopTestResult:
     Returns:
         LoopTestResult 包含通过/失败和实际值
     """
-    from agent.main_graph import tool_execute
+    from agent.nodes.tool_execute import tool_execute
 
     # -- 1. 根据用例决定 mock 策略 --
     if case.name =="enough_information":
@@ -204,11 +204,11 @@ def run_loop_test(case: LoopTestCase) -> LoopTestResult:
             message=f"未知用例：{case.name}"
         )
 
-    # -- 2. 用 patch 替换四个外部依赖
-    with patch("agent.main_graph.get_tool", return_value=mock_tool), \
-         patch("agent.main_graph.get_llm", return_value=mock_llm), \
-         patch("agent.main_graph.check_bound", return_value=(True, "")), \
-         patch("agent.main_graph.get_tool_bound", return_value="READ_ONLY"):
+    # -- 2. 用 patch 替换四个外部依赖（tool_execute 搬到 agent/nodes/tool_execute.py）
+    with patch("agent.nodes.tool_execute.get_tool", return_value=mock_tool), \
+         patch("agent.nodes.tool_execute.get_llm", return_value=mock_llm), \
+         patch("agent.nodes.tool_execute.check_tool_call", return_value=(True, "")), \
+         patch("agent.nodes.tool_execute.get_tool_bound", return_value="READ_ONLY"):
         # -- 3. 调用 tool_execute 执行 --
         result_dict = tool_execute(state)
 

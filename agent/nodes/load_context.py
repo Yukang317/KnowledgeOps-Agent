@@ -13,8 +13,7 @@
       下方 compress_history_with_llm / apply_history_budget 暂时保留供该功能复用。
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 from agent.state import MainState, StateField
 import os
 from db import load_messages as db_load_messages
@@ -187,20 +186,17 @@ def apply_history_budget(
 
 
 
-
-
-
-
-def load_context(state: MainState, model: BaseChatModel | None = None) -> dict:
+def load_context(state: MainState, config: RunnableConfig | None = None) -> dict:
     """加载会话全部历史 + 完整 MEMORY.md 写入 State（读路径不调 LLM）。
 
     参考 Claude Code / Codex：同一会话内的聊天历史全额交给 LLM，
     不设小预算、不每轮摘要；压缩留给用户主动 compact（未来功能）。
     MEMORY.md 整份注入，体积由 memory_update 写盘时按 MAX_MEMORY_CHARS 控制。
+    节点签名统一为 (state, config) -> dict；本节点不调 LLM。
 
     Args:
         state: MainState，至少含 session_id
-        model: 保留参数（main_graph 适配层仍注入 get_llm()，本节点已不使用）
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: {StateField.HISTORY_MESSAGES: [...], StateField.MEMORY_CONTEXT: "..."}

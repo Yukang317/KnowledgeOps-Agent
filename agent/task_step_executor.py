@@ -8,12 +8,11 @@
   task_planner → 【本节点】 ⇄ task_replan ⇄ task_aggregate
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import logging
 import time
 
-from agent.bound import check_bound
+from agent.bound import check_tool_call
 from agent.state import MainState, StateField
 from agent.tools.base import ToolContext, ToolResult
 from agent.tools.registry import get_tool, get_tool_bound
@@ -21,12 +20,7 @@ from agent.trace import trace_plan_step_execute
 
 logger = logging.getLogger(__name__)
 
-# main_graph.py / inspire_diverge.py 里同样的映射，避免循环 import
-BOUND_ACTION_MAP: dict[str, str] = {
-    "READ_ONLY": "读取数据",
-    "NETWORK": "网络搜索",
-    "WRITE": "写入数据",
-}
+# 每个工具的能力分类与动作描述统一由 agent/bound.py 定义
 
 # tool=null 的步骤：不调用工具，留给 task_aggregate 汇总。（内容整合步骤 —— 延后至汇总环节统一处理）
 SYNTHESIS_DEFERRED_MSG = "(synthesis step — deferred to aggregate)"
@@ -41,7 +35,7 @@ def _execute_single_step(
     """执行 plan 中的单个步骤，返回标准 step_result_dict
 
     复用 inspire_diverge._run_single_search 的安检模式：
-    get_tool_bound → BOUND_ACTION_MAP → check_bound → get_tool → 执行
+    get_tool_bound → check_tool_call（能力白名单 + 入参路径检查）→ get_tool → 执行
 
     Args:
         step: 标准 step dict（step_id, description, tool, input）
@@ -69,11 +63,9 @@ def _execute_single_step(
     ctx = ToolContext(session_id=session_id)
 
     try:
-        # ① BOUND 安检（和 main_graph.tool_execute / inspire 一致）
-        bound_category = get_tool_bound(tool_name)
-        action_desc = BOUND_ACTION_MAP.get(bound_category, "未知操作")
-        action = f"调用工具:{tool_name} {action_desc}"
-        allowed, reason = check_bound(action, step_input)
+        # ① BOUND 安检（和 tool_execute / inspire_diverge 共用同一个入口）
+        bound_category = get_tool_bound(tool_name)   # 注册表声明的真实能力分类
+        allowed, reason = check_tool_call(tool_name, bound_category, step_input)
 
         if not allowed:
             return {
@@ -111,14 +103,14 @@ def _execute_single_step(
 
 # ── 2. LangGraph 节点入口 ──────────────────────────────────────
 
-def task_step_executor(state: MainState) -> dict:
+def task_step_executor(state: MainState, config: RunnableConfig | None = None) -> dict:
     """任务单步执行节点：执行 plan[current_step]，追加结果，步进 +1。
 
-    LangGraph 节点签名：(state) -> dict。
-    main_graph.py 注册时无需注入 model（本节点不调 LLM）。
+    LangGraph 节点签名统一为 (state, config) -> dict；本节点不调 LLM。
 
     Args:
         state: 当前 MainState
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: State 更新字段

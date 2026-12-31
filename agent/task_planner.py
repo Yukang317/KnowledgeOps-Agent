@@ -8,8 +8,7 @@
   intent_route(task) → 【本节点】 → task_step_executor
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import json
 import logging
 import time
@@ -20,7 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from agent.state import MainState, StateField
 from agent.tools.registry import list_tools
 from agent.trace import trace_plan_created
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -105,8 +104,6 @@ def _normalize_step(raw_step: Any, fallback_index: int) -> dict | None:
         "tool": tool_name,
         "input": step_input or description,                 # 传给工具的查询参数
     }
-
-
 
 def _parse_plan_json(
     raw: str,
@@ -236,18 +233,17 @@ def generate_plan_steps(
 
 # ── 3. LangGraph 节点入口 ──────────────────────────────────────
 
-def task_planner(state: MainState, model: BaseChatModel) -> dict:
+def task_planner(state: MainState, config: RunnableConfig | None = None) -> dict:
     """任务规划节点：LLM 拆步骤 → 初始化 plan / current_step / step_results。
 
-    LangGraph 节点签名：(state, model) -> dict。
-    main_graph.py 的适配层负责注入 model。
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
 
     读取: user_question, memory_context, session_id, trace_id, max_plan_steps
     写入: plan, current_step=0, step_results=[]
 
     Args:
         state: 当前 MainState
-        model: LangChain ChatModel 实例
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: State 更新字段
@@ -257,6 +253,7 @@ def task_planner(state: MainState, model: BaseChatModel) -> dict:
     session_id = state.get(StateField.SESSION_ID, "")
     trace_id = state.get(StateField.TRACE_ID, "")
     max_steps = state.get(StateField.MAX_PLAN_STEPS, DEFAULT_MAX_PLAN_STEPS)
+    model = get_llm()      # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
 
     t0 = time.monotonic()
 

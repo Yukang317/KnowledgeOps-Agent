@@ -7,7 +7,7 @@
 设计原则：
   - 不调真实 LLM、不连数据库、不走网络 → 纯 mock，秒级跑完
   - 直接测试 inspire_diverge / inspire_converge 函数及关键子函数
-  - 用 unittest.mock.patch 替换 get_tool / check_bound / model.invoke / save_message
+  - 用 unittest.mock.patch 替换 get_tool / check_tool_call / get_llm / save_message
 
 覆盖场景：
   1. _parse_queries_json 正常 JSON 解析
@@ -127,7 +127,7 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
         queries = ["查询A", "查询B"]
         with patch("agent.inspire_diverge.get_tool", side_effect=build_mock_tool_factory()), \
              patch("agent.inspire_diverge.get_tool_bound", return_value="READ_ONLY"), \
-             patch("agent.inspire_diverge.check_bound", return_value=(True, "")):
+             patch("agent.inspire_diverge.check_tool_call", return_value=(True, "")):
             evidence = execute_parallel_searches(
                 queries=queries,
                 session_id="sess-parallel",
@@ -150,7 +150,7 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
     if name == "bound_rejected":
         call_log: list[str] = []
 
-        def mock_check_bound(action: str, query: str) -> tuple[bool, str]:
+        def mock_check_tool_call(tool_name: str, bound_category: str, query: str) -> tuple[bool, str]:
             call_log.append(query)
             if query == "拒绝这条":
                 return False, "模拟拒绝"
@@ -158,7 +158,7 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
 
         with patch("agent.inspire_diverge.get_tool", side_effect=build_mock_tool_factory()), \
              patch("agent.inspire_diverge.get_tool_bound", return_value="NETWORK"), \
-             patch("agent.inspire_diverge.check_bound", side_effect=mock_check_bound):
+             patch("agent.inspire_diverge.check_tool_call", side_effect=mock_check_tool_call):
             evidence = execute_parallel_searches(
                 queries=["正常查询", "拒绝这条"],
                 session_id="sess-bound",
@@ -202,8 +202,9 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
 
         with patch("agent.inspire_diverge.get_tool", side_effect=build_mock_tool_factory("div")), \
              patch("agent.inspire_diverge.get_tool_bound", return_value="READ_ONLY"), \
-             patch("agent.inspire_diverge.check_bound", return_value=(True, "")):
-            result = inspire_diverge(state, model=mock_llm)
+             patch("agent.inspire_diverge.check_tool_call", return_value=(True, "")), \
+             patch("agent.inspire_diverge.get_llm", return_value=mock_llm):
+            result = inspire_diverge(state)
 
         queries = result.get(StateField.INSPIRE_QUERIES, [])
         evidence = result.get(StateField.INSPIRE_EVIDENCE, [])
@@ -229,8 +230,9 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
             ],
         })
 
-        with patch("agent.inspire_converge.save_message"):
-            result = inspire_converge(state, model=mock_llm)
+        with patch("agent.inspire_converge.save_message"), \
+             patch("agent.inspire_converge.get_llm", return_value=mock_llm):
+            result = inspire_converge(state)
 
         final = result.get(StateField.FINAL_RESPONSE, "")
         if final != draft:
@@ -247,8 +249,9 @@ def run_inspire_test(case: InspireTestCase) -> InspireTestResult:
             StateField.INSPIRE_EVIDENCE: [],
         })
 
-        with patch("agent.inspire_converge.save_message"):
-            result = inspire_converge(state, model=mock_llm)
+        with patch("agent.inspire_converge.save_message"), \
+             patch("agent.inspire_converge.get_llm", return_value=mock_llm):
+            result = inspire_converge(state)
 
         final = result.get(StateField.FINAL_RESPONSE, "")
         if final != draft:

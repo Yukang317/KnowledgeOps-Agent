@@ -8,9 +8,7 @@
   intent_route(inspire) → 【本节点】 → inspire_converge
 """
 
-# 让所有注解（list[str] 之类）延迟求值，避免循环引用
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import json
 import logging
 import time
@@ -18,12 +16,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed     # 并行搜�
 
 from langchain_core.language_models import BaseChatModel
 
-from agent.bound import check_bound                         # 安全检查
+from agent.bound import check_tool_call                     # 安全检查：能力白名单 + 入参路径
 from agent.state import MainState, StateField
 from agent.tools.base import ToolContext, ToolResult        # 工具上下文和结果
 from agent.tools.registry import get_tool, get_tool_bound   # 工具注册表
 from agent.trace import trace_inspire_diverge               # 追踪打点
-from agent.llm_setting import invoke_llm                    # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm           # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +32,6 @@ DEFAULT_MAX_QUERIES = 3
 
 # 每条 query 并行搜索 2 个工具：个人文档 + 跨域外网
 DIVERGE_SEARCH_TOOLS = ("rag_search", "exa_search")
-
-# main_graph.py 里已有同样的映射，这里复制一份避免循环 import
-BOUND_ACTION_MAP: dict[str, str] = {
-    "READ_ONLY": "读取数据",
-    "NETWORK": "网络搜索",
-    "WRITE": "写入数据",
-}
 
 # 轻量 LLM prompt：只输出 JSON 查询列表
 DIVERGE_QUERY_PROMPT = """你是一位**跨领域研究员**（Cross-domain Researcher）——类似 MIT Media Lab 或 IDEO 的研究方法论专家。
@@ -145,10 +136,9 @@ def _run_single_search(
     query: str,
     ctx: ToolContext,
 ) -> ToolResult:
-    """执行单个工具的单次搜索，先过 BOUND 安检。
+    """执行单个工具的单次搜索，先过 BOUND 统一安检。
 
-    复用 main_graph.tool_execute 的安检模式：
-    get_tool_bound → BOUND_ACTION_MAP → check_bound → 执行工具
+    安检顺序：get_tool_bound → bound.（能力白名单 + 入参路径检查）→ 执行工具。
 
     Args:
         tool_name: 工具注册表 key，如 "rag_search"
@@ -159,10 +149,8 @@ def _run_single_search(
         ToolResult，失败时 success=False
     """
     try:
-        bound_category = get_tool_bound(tool_name)  # 获取工具的 BOUND 分类，是纯字符串，如 "READ_ONLY"、"NETWORK"、"WRITE"
-        action_desc = BOUND_ACTION_MAP.get(bound_category, "未知操作")  # 获取 action 描述
-        action = f"调用工具:{tool_name} {action_desc}"  # 构建 action 描述
-        allowed, reason = check_bound(action, query)
+        bound_category = get_tool_bound(tool_name)  # 注册表声明的真实能力分类，如 "READ_ONLY" / "NETWORK"
+        allowed, reason = check_tool_call(tool_name, bound_category, query)
 
         if not allowed:
             return ToolResult(success=False, data="", error=f"BOUND 拒绝: {reason}")
@@ -255,18 +243,17 @@ def execute_parallel_searches(
 
 # ── 5. LangGraph 节点入口 ───────────────────────────────────────────
 
-def inspire_diverge(state: MainState, model: BaseChatModel) -> dict:
+def inspire_diverge(state: MainState, config: RunnableConfig | None = None) -> dict:
     """灵感引擎发散节点：生成查询 + 并行搜索 + 写入 State。
 
-    LangGraph 节点签名：(state) -> dict。
-    main_graph.py 的适配层负责注入 model。
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
 
     读取: user_question, memory_context, session_id, trace_id
     写入: inspire_queries, inspire_evidence
 
     Args:
         state: 当前 MainState
-        model: LangChain ChatModel 实例
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: State 更新字段
@@ -277,6 +264,7 @@ def inspire_diverge(state: MainState, model: BaseChatModel) -> dict:
     trace_id = state.get(StateField.TRACE_ID, "")
 
     t0 = time.monotonic()
+    model = get_llm()      # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
 
     # ① 轻量 LLM 生成多角度查询。不访问用户数据所以没加session id
     queries = generate_diverge_queries(

@@ -10,8 +10,7 @@
 Phase 1 简化：纯规则路由，不动态改 plan（LLM replan 留 Phase 2）
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import logging
 
 from agent.state import MainState, StateField
@@ -78,21 +77,19 @@ def get_replan_route_key(state: MainState) -> str:
     route_key, _ = _evaluate_replan(state)     # 调用 _evaluate_replan 判断下一步路由
     return route_key
 
-
-
 # ── 3. LangGraph 节点入口 ──────────────────────────────────────
 
-def task_replan(state: MainState) -> dict:
+def task_replan(state: MainState, config: RunnableConfig | None = None) -> dict:
     """Replan 节点：评估路由，若即将结束则写入 plan_stop_reason。
 
-    LangGraph 节点签名：(state) -> dict。
-    main_graph.py 注册时无需注入 model（本节点不调 LLM）。
+    LangGraph 节点签名统一为 (state, config) -> dict；本节点不调 LLM。
 
     读取：plan, current_step, step_results, max_plan_steps
     写入：plan_stop_reason（仅 aggregate 路径）
 
     Args:
         state: 当前 MainState
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: State 更新字段（continue 时返回空 dict）

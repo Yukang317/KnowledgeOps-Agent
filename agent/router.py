@@ -8,13 +8,19 @@
 """
 
 from typing import Optional
-from langchain_core.language_models import BaseChatModel
 
 from dataclasses import dataclass
-import json 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+import json
+import time
 
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
+
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
+from agent.state import MainState, StateField
+from agent.tools.registry import list_tools
+from agent.trace import trace_route_decision
 
 
 # ── 路由结果 ──────────────────────────────────────────────────
@@ -37,8 +43,6 @@ class RouteResult:
     intent: str
     target_tool: Optional[str] = None
     reason: str = ""
-
-
 
 # ── System Prompt ─────────────────────────────────────────────
 
@@ -147,8 +151,6 @@ def route_intent(question: str, model: BaseChatModel, available_tools: list[dict
 
 
 
-
-
 def get_route_key(intent: str, target_tool: Optional[str]) -> str:
     """把 intent + target_tool 转换成 LangGraph 条件边的路由键。
 
@@ -170,3 +172,42 @@ def get_route_key(intent: str, target_tool: Optional[str]) -> str:
         return "use_tool"
     else:
         return "general_chat"
+
+
+def intent_route_node(state: MainState, config: RunnableConfig | None = None) -> dict:
+    """LangGraph 意图路由节点：取 LLM 单例 → 调 route_intent → 写 trace。
+
+    节点签名统一为 (state, config) -> dict，由 main_graph 直接注册。
+    LLM 从 agent.llm_setting.get_llm() 取进程内单例；测试可 patch 本模块的 get_llm。
+
+    Args:
+        state: 当前 MainState，读取 user_question / trace_id / session_id
+        config: LangGraph 传入的运行配置（本节点不使用）
+
+    Returns:
+        dict: {StateField.INTENT: 路由意图, StateField.TARGET_TOOL: 目标工具名或 ""}
+    """
+    question = state.get(StateField.USER_QUESTION, "")
+    model = get_llm()                        # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
+    tools = list_tools()                     # 所有已实现工具的名字 + 描述
+    trace_id = state.get(StateField.TRACE_ID, "")
+    session_id = state.get(StateField.SESSION_ID, "")
+
+    t0 = time.monotonic()                   # 计时起点（秒，单调时钟）
+    result: RouteResult = route_intent(question, model, tools)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)    # 路由耗时（毫秒）
+
+    if trace_id:
+        trace_route_decision(
+            trace_id,
+            session_id,
+            intent=result.intent,
+            target_tool=result.target_tool or "",
+            reason=result.reason,
+            latency_ms=elapsed_ms,
+        )
+
+    return {
+        StateField.INTENT: result.intent,
+        StateField.TARGET_TOOL: result.target_tool or "",
+    }

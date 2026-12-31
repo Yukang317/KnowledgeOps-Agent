@@ -9,8 +9,7 @@
   （跳过通用 result_synthesis，因为任务交付需要专属 prompt）
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import logging
 import time
 
@@ -22,7 +21,7 @@ from agent.state import MainState, StateField
 from agent.trace import trace_plan_aggregate
 from db import save_message
 from agent.context_budget import get_tool_result_budget, normalize_budget_mode
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +56,6 @@ AGGREGATE_SYSTEM_PROMPT = """你是一位**个人学习规划师**（Learning Pl
 
 {bound_summary}
 """
-
-
 
 # ── 1. 格式化步骤结果 ─────────────────────────────────────────
 
@@ -188,11 +185,10 @@ def generate_aggregate_response(
 
 # ── 3. LangGraph 节点入口 ──────────────────────────────────────
 
-def task_aggregate(state: MainState, model: BaseChatModel) -> dict:
+def task_aggregate(state: MainState, config: RunnableConfig | None = None) -> dict:
     """任务汇总节点：整合各步结果 → LLM 结构化交付 → 写 PG → final_response。
 
-    LangGraph 节点签名：(state, model) -> dict。
-    main_graph.py 适配层负责注入 model。
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
 
     读取：
       user_question, memory_context, plan, step_results, plan_stop_reason, session_id, trace_id
@@ -203,7 +199,7 @@ def task_aggregate(state: MainState, model: BaseChatModel) -> dict:
 
     Args:
         state: 当前 MainState
-        model: LangChain ChatModel 实例
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: {FINAL_RESPONSE: str}
@@ -215,7 +211,7 @@ def task_aggregate(state: MainState, model: BaseChatModel) -> dict:
     plan_stop_reason = state.get(StateField.PLAN_STOP_REASON, "unknown")
     session_id = state.get(StateField.SESSION_ID, "")
     trace_id = state.get(StateField.TRACE_ID, "")
-
+    model = get_llm()      # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
 
     t0 = time.monotonic()
 
@@ -234,7 +230,7 @@ def task_aggregate(state: MainState, model: BaseChatModel) -> dict:
         memory_context=memory_context,          # MEMORY.md
         steps_context=steps_context,            # 上一步 _format_step_results 的输出：各步骤的工具结果文本（含 exa 抓回的网页正文，已按 per_step_limit 截断
         plan_stop_reason=plan_stop_reason,      # 规划停止原因：completed / max_steps /step_failed / replan_stop 等
-        model=model,                            # 总结用的 LLM 实例，由 main_graph 的task_aggregate_node 注入 get_llm() 单例
+        model=model,                            # 总结用的 LLM 实例（get_llm() 单例）
     )
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)

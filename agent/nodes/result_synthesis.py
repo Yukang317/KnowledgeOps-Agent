@@ -7,13 +7,13 @@
 - 保存用户消息和 AI 回复到 PG（与现有 step23_rag.py 机制一致）
 """
 
-from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from db import save_message
 from agent.bound import get_bound_summary
 from agent.state import MainState, StateField
 from agent.context_budget import get_tool_result_budget, normalize_budget_mode, trim_to_char_budget
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 import logging
 logger = logging.getLogger(__name__)
@@ -39,17 +39,19 @@ SYNTHESIS_SYSTEM_PROMPT = """你是一个个人 AI 助理，负责根据上下�
 
 # ── 合成函数 ──────────────────────────────────────────────────
 
-def result_synthesis(state: MainState, model: BaseChatModel) -> dict:
+def result_synthesis(state: MainState, config: RunnableConfig | None = None) -> dict:
     """整合工具结果 + LLM 生成最终回复 + 保存消息到 PG。
-    
+
     所有执行路径的汇聚节点：
     - 无工具结果 → 纯 LLM 闲聊回复
     - 有工具结果 → 把结果注入 prompt 让 LLM 基于检索内容回答
-    
+
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
+
     Args:
         state: 当前 MainState，包含用户问题、上下文、工具结果等
-        model: LangChain ChatModel 实例
-    
+        config: LangGraph 传入的运行配置（本节点不使用）
+
     Returns:
         dict: {FINAL_RESPONSE: str, "messages": [AIMessage]}
     """
@@ -105,9 +107,9 @@ def result_synthesis(state: MainState, model: BaseChatModel) -> dict:
     
     messages.append(HumanMessage(content=user_content))
 
-    # 5. 调用 LLM 生成回复
+    # 5. 调用 LLM 生成回复（get_llm 放进 try：Key 缺失也走降级文案而不是让节点崩溃）
     try:
-        response = invoke_llm(messages, model=model)
+        response = invoke_llm(messages, model=get_llm())
         raw = response.content
         answer = (raw if isinstance(raw, str) else str(raw)).strip()    # 回复改为字符串
     except Exception as e:

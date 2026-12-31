@@ -9,8 +9,7 @@
   （跳过通用 result_synthesis，因为灵感回复需要专属 prompt）
 """
 
-from __future__ import annotations
-
+from langchain_core.runnables import RunnableConfig
 import logging
 import time
 
@@ -22,7 +21,7 @@ from agent.state import MainState, StateField
 from agent.tools.base import ToolResult
 from agent.trace import trace_inspire_converge
 from db import save_message
-from agent.llm_setting import invoke_llm   # 统一入口：30s 超时 + 指数退避重试
+from agent.llm_setting import get_llm, invoke_llm   # 统一入口：单例 + 30s 超时 + 指数退避重试
 
 logger = logging.getLogger(__name__)
 
@@ -201,9 +200,10 @@ def check_evidence_gate(
 
 # —— 4. LangGraph 节点入口 ─────────────────────────────────────
 
-def inspire_converge(state: MainState, model: BaseChatModel) -> dict:
+def inspire_converge(state: MainState, config: RunnableConfig | None = None) -> dict:
     """灵感引擎收敛节点：合成回复 + 证据门 + 写 PG + 写入 final_response。
-    
+
+    LangGraph 节点签名统一为 (state, config) -> dict；LLM 从 get_llm() 单例取。
     读取：user_question, memory_context, session_id, trace_id, inspire_evidence
     写入：final_response
 
@@ -212,7 +212,7 @@ def inspire_converge(state: MainState, model: BaseChatModel) -> dict:
 
     Args:
         state: 当前 MainState
-        model: LangChain ChatModel 实例
+        config: LangGraph 传入的运行配置（本节点不使用）
 
     Returns:
         dict: {FINAL_RESPONSE: str}
@@ -224,6 +224,7 @@ def inspire_converge(state: MainState, model: BaseChatModel) -> dict:
     evidence: list[ToolResult] = state.get(StateField.INSPIRE_EVIDENCE, [])
 
     t0 = time.monotonic()
+    model = get_llm()      # 进程内 LLM 单例（测试时 patch 本模块 get_llm）
 
     # ① 格式化 evidence
     evidence_text = _format_evidence(evidence)
