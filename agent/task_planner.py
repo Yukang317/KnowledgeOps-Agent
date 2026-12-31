@@ -283,4 +283,6 @@ def task_planner(state: MainState, config: RunnableConfig | None = None) -> dict
         StateField.PLAN: plan,
         StateField.CURRENT_STEP: 0,
         StateField.STEP_RESULTS: [],
+        # 同一 session 走 PG 检查点会带入上一轮的停止原因，每轮必须清空（否则路由键误判）
+        StateField.PLAN_STOP_REASON: "",
     }
