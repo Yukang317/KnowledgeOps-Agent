@@ -402,3 +402,32 @@ def trace_plan_aggregate(
         steps_completed=steps_completed,
         latency_ms=latency_ms,
     )
+
+def trace_plan_replanned(
+    trace_id: str,
+    session_id: str,
+    *,
+    action: str,
+    steps_before: int,
+    steps_after: int,
+    changed: bool,
+    latency_ms: int,
+    error: str = "",
+) -> None:
+    """任务规划：记录一次 LLM 动态重规划的结果。
+
+    action: "continue"（改写剩余）/ "stop"（LLM 提前收尾）/ "fallback"（解析或调用失败回退）。
+    steps_before / steps_after: 重规划前后的 plan 长度；changed: 剩余步骤内容是否真的变化。
+    error: 仅 fallback 时有值（回退原因）。
+    """
+    log_event(
+        trace_id,
+        session_id,
+        "plan_replanned",
+        action=action,
+        steps_before=steps_before,
+        steps_after=steps_after,
+        changed=changed,
+        latency_ms=latency_ms,
+        error=error,
+    )
