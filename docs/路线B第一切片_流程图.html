@@ -5,10 +5,11 @@ body{background:#0f1420;color:#e6edf7;font-family:"Segoe UI","PingFang SC","Micr
 h1{font-size:22px;border-bottom:1px solid #2a3550;padding-bottom:12px;}
 h2{font-size:16px;color:#8fb4ff;margin-top:36px;}
 .mermaid{background:#fff;border-radius:10px;padding:20px;display:flex;justify-content:center;overflow-x:auto;}
+.muted{color:#8a93a6;font-size:13px;margin-bottom:18px;}
 </style></head>
 <body>
 <h1>路线 B 第一切片 · LLM 动态重规划 · 流程图与函数调用图</h1>
-<p>对应规格：docs/路线B第一切片_LLM动态重规划_规格.md（需要联网加载 Mermaid 脚本）</p>
+<p class="muted">对应规格：docs/路线B第一切片_LLM动态重规划_规格.md（需要联网加载 Mermaid 脚本）</p>
 <h2>图 1</h2>
 <pre class="mermaid">
 flowchart TD
@@ -37,7 +38,9 @@ flowchart TD
     G --&gt;|是| S1[&quot;返回 {plan_stop_reason: &#x27;replan_stop&#x27;}&lt;br/&gt;路由键 → aggregate&quot;]
     G --&gt;|否| H{&quot;action == &#x27;continue&#x27; 且&lt;br/&gt;1 ≤ len(remaining) ≤ min(5, max_steps-current_step)&lt;br/&gt;且每个 tool ∈ 注册表 或 null?&quot;}
     H --&gt;|否| R1
-    H --&gt;|是| J[&quot;新 plan = plan[:current_step] + remaining&lt;br/&gt;step_id 重编号 1..N&lt;br/&gt;返回 {plan: new_plan}&lt;br/&gt;路由键 → continue&quot;]
+    H --&gt;|是| S2{&quot;_has_rewrite_signal：&lt;br/&gt;上一步结果为空/很短（&lt;50 字）?&quot;}
+    S2 --&gt;|是| J[&quot;新 plan = plan[:current_step] + remaining&lt;br/&gt;step_id 重编号 1..N&lt;br/&gt;返回 {plan: new_plan}&lt;br/&gt;路由键 → continue&quot;]
+    S2 --&gt;|否（结果正常）| R1
 
 </pre>
 <h2>图 3</h2>
@@ -54,9 +57,11 @@ flowchart LR
         LR[&quot;_llm_replan(state, model)&lt;br/&gt;组装 prompt → 调 LLM → 解析&quot;]
         BM[&quot;build_replan_messages(...)&lt;br/&gt;拼 System/Human 消息&quot;]
         PR[&quot;_parse_replan_json(raw, plan, current_step, max_steps)&lt;br/&gt;清洗 + 校验 + 重编号&quot;]
+        HS[&quot;_has_rewrite_signal(state)&lt;br/&gt;结果正常→忽略改写&lt;br/&gt;空/很短(&lt;50字)→接受改写&quot;]
         RK[&quot;get_replan_route_key(state)&lt;br/&gt;读 plan_stop_reason&lt;br/&gt;否则调 _evaluate_rules&quot;]
         TR --&gt; ER
         TR --&gt; LR --&gt; BM
+        TR --&gt; HS
         LR --&gt; PR
         RK --&gt; ER
     end

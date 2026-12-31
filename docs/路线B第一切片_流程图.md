@@ -35,7 +35,9 @@ flowchart TD
     G -->|是| S1["返回 {plan_stop_reason: 'replan_stop'}<br/>路由键 → aggregate"]
     G -->|否| H{"action == 'continue' 且<br/>1 ≤ len(remaining) ≤ min(5, max_steps-current_step)<br/>且每个 tool ∈ 注册表 或 null?"}
     H -->|否| R1
-    H -->|是| J["新 plan = plan[:current_step] + remaining<br/>step_id 重编号 1..N<br/>返回 {plan: new_plan}<br/>路由键 → continue"]
+    H -->|是| S2{"_has_rewrite_signal：<br/>上一步结果为空/很短（<50 字）?"}
+    S2 -->|是| J["新 plan = plan[:current_step] + remaining<br/>step_id 重编号 1..N<br/>返回 {plan: new_plan}<br/>路由键 → continue"]
+    S2 -->|否（结果正常）| R1
 ```
 
 ## 图 3 · 函数调用关系图
@@ -53,9 +55,11 @@ flowchart LR
         LR["_llm_replan(state, model)<br/>组装 prompt → 调 LLM → 解析"]
         BM["build_replan_messages(...)<br/>拼 System/Human 消息"]
         PR["_parse_replan_json(raw, plan, current_step, max_steps)<br/>清洗 + 校验 + 重编号"]
+        HS["_has_rewrite_signal(state)<br/>结果正常→忽略改写<br/>空/很短(<50字)→接受改写"]
         RK["get_replan_route_key(state)<br/>读 plan_stop_reason<br/>否则调 _evaluate_rules"]
         TR --> ER
         TR --> LR --> BM
+        TR --> HS
         LR --> PR
         RK --> ER
     end
