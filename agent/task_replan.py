@@ -41,10 +41,12 @@ def _evaluate_replan(state: MainState) -> tuple[str, str]:
 
     # 规则 1：所有步骤已执行完（current_step 是 0-indexed，执行后 +1，所以 >= len 表示跑完）
     if not plan or current_step >= len(plan):
+        # 返回二元组；此刻的值：路由="aggregate"（去汇总节点），原因="completed"。没步骤了不能再继续执行
         return "aggregate", "completed"
 
     # 规则 2：超出步骤预算（防 LLM 拆太细或循环失控）
     if current_step >= max_plan_steps:
+        # 返回二元组；此刻的值：原因="max_steps"
         return "aggregate", "max_steps"
 
     # 规则 3：最近一步失败 → 停止，交给 aggregate 做降级汇总

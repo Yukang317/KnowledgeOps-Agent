@@ -580,10 +580,10 @@ def _load_testset_records(path: Path) -> List[Dict[str, Any]]:
 def _build_ragas_metrics() -> list:
     """构建 RAGAS 指标列表（DeepSeek 仅支持 n=1，answer_relevancy 需降 strictness）。"""
     return [
-        faithfulness,
-        context_recall,
-        context_precision,
-        AnswerRelevancy(strictness=1),
+        faithfulness,                   # 忠实度：回答里的话在检索到的文档里有没有依据
+        context_recall,                 # 上下文召回率：参考答案需要的信息，检索结果覆盖了多少
+        context_precision,              # 上下文精确率：检索结果里真正有用的内容排的靠不靠前
+        AnswerRelevancy(strictness=1),  # 答案相关性：回答有没有正面切题；strictness=1 是因为 DeepSeek 只支持 n=1
     ]
 
 
