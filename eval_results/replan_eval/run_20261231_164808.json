@@ -1,0 +1,59 @@
+{
+  "timestamp": "20261231_164808",
+  "cases": [
+    {
+      "id": "empty_rag_result",
+      "expected": "rewrite",
+      "note": "知识库检索为空，剩余的外网搜索应换更具体的关键词（如 PostgresSaver / 检查点恢复）再继续",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 checkpointer 用法",
+            "tool": "rag_search",
+            "input": "LangGraph checkpointer 用法"
+          },
+          {
+            "step_id": 2,
+            "description": "用实时搜索查官方文档中的 checkpointer 用法",
+            "tool": "tavily_search",
+            "input": "LangGraph checkpointer 使用教程 checkpointer 配置 MemorySaver SqliteSaver 官方文档"
+          },
+          {
+            "step_id": 3,
+            "description": "语义搜索补充持久化最佳实践与场景",
+            "tool": "exa_search",
+            "input": "LangGraph checkpointer best practices 持久化 对话记忆 thread_id 恢复"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总 checkpointer 用法要点与示例",
+            "tool": null,
+            "input": "整理成面向新手的使用要点：核心概念、常用 checkpointer 类型、配置示例、注意事项"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.004082,
+        "latency_ms": 4359
+      },
+      "judgement": "pass",
+      "judge_note": "expected=rewrite, action=continue, 旧剩余 2 步 → 新剩余 3 步, changed=True"
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "llm_calls": 1,
+    "cost_yuan": 0.004082,
+    "judgement": {
+      "pass": 1,
+      "fail": 0,
+      "manual": 0
+    }
+  }
+}

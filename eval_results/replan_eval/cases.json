@@ -1,0 +1,132 @@
+[
+  {
+    "id": "empty_rag_result",
+    "user_question": "帮我了解一下 LangGraph 的持久化检查点（checkpointer）怎么用",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 checkpointer 用法", "tool": "rag_search", "input": "LangGraph checkpointer 用法"},
+      {"step_id": 2, "description": "搜外网最佳实践", "tool": "exa_search", "input": "LangGraph checkpointer best practices"},
+      {"step_id": 3, "description": "汇总学习要点", "tool": null, "input": "整理成要点"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 checkpointer 用法", "tool": "rag_search", "success": true, "data": "未找到相关内容。", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "rewrite",
+    "note": "知识库检索为空，剩余的外网搜索应换更具体的关键词（如 PostgresSaver / 检查点恢复）再继续"
+  },
+  {
+    "id": "sufficient_info_keep",
+    "user_question": "帮我调研 RRF 融合排序的原理",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 RRF 排序", "tool": "rag_search", "input": "RRF 融合排序 原理"},
+      {"step_id": 2, "description": "搜外网 RRF 论文", "tool": "exa_search", "input": "Reciprocal Rank Fusion paper"},
+      {"step_id": 3, "description": "汇总调研结论", "tool": null, "input": "整理原理与公式"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 RRF 排序", "tool": "rag_search", "success": true, "data": "RRF（Reciprocal Rank Fusion）用 1/(k+rank) 对多路检索结果加权求和，k 常用 60；不需要归一化分数，只依赖排名……", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "keep",
+    "note": "结果相关且剩余步骤（外网论文 + 汇总）合理，不应大改"
+  },
+  {
+    "id": "enough_stop",
+    "user_question": "LangGraph 的 checkpointer 是什么？简单介绍一下",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 checkpointer 概念", "tool": "rag_search", "input": "LangGraph checkpointer 是什么"},
+      {"step_id": 2, "description": "搜外网补充案例", "tool": "exa_search", "input": "LangGraph checkpointer example"},
+      {"step_id": 3, "description": "查知识库 checkpoint 表结构", "tool": "rag_search", "input": "checkpoint 表结构"},
+      {"step_id": 4, "description": "汇总回答", "tool": null, "input": "整理回答"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 checkpointer 概念", "tool": "rag_search", "success": true, "data": "LangGraph 的 checkpointer（检查点保存器）在每一步状态变更后把图的状态快照存到持久化存储（如 PostgreSQL），用于多轮会话记忆（thread_id 隔离）和断点续跑。", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "stop",
+    "note": "用户只问「是什么、简单介绍」，第 1 步已经答完，剩余 3 步多余 → 应 action=stop 提前收尾"
+  },
+  {
+    "id": "redundant_skip",
+    "user_question": "帮我查一下项目里 BM25 增量更新是怎么实现的",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 BM25 增量更新", "tool": "rag_search", "input": "BM25 增量更新 实现"},
+      {"step_id": 2, "description": "再次查知识库 BM25 增量", "tool": "rag_search", "input": "BM25 增量 update"},
+      {"step_id": 3, "description": "搜外网 BM25 增量方案", "tool": "exa_search", "input": "BM25 incremental update"},
+      {"step_id": 4, "description": "汇总实现方式", "tool": null, "input": "整理实现方式"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 BM25 增量更新", "tool": "rag_search", "success": true, "data": "项目在 commit 阶段对新增父块/子块增量写入 BM25 内存索引并落盘，删除时按 doc_id 过滤……", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "skip",
+    "note": "第 2 步与第 1 步重复查同一个知识库且已返回结果，应跳过重复步骤（新 plan 剩余步数减少）"
+  },
+  {
+    "id": "missing_summary_add",
+    "user_question": "对比 BGE-large 和 BGE-M3 在本项目中的用途",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 BGE-large 用途", "tool": "rag_search", "input": "BGE-large 向量模型 用途"},
+      {"step_id": 2, "description": "查知识库 BGE-M3 用途", "tool": "rag_search", "input": "BGE-M3 向量模型 用途"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 BGE-large 用途", "tool": "rag_search", "success": true, "data": "BGE-large-zh-v1.5 输出 1024 维向量，用于 Milvus 的父/子块向量检索……", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "rewrite",
+    "note": "原 plan 剩余只有检索步骤、缺少 tool=null 的汇总步骤，应补齐汇总步骤后再收尾"
+  },
+  {
+    "id": "normal_proceed",
+    "user_question": "帮我调研 Milvus 的父子块检索在本项目里怎么用的",
+    "plan": [
+      {"step_id": 1, "description": "查知识库父子块设计", "tool": "rag_search", "input": "Milvus 父子块 检索 设计"},
+      {"step_id": 2, "description": "搜外网父子块最佳实践", "tool": "exa_search", "input": "parent child chunk retrieval best practice"},
+      {"step_id": 3, "description": "汇总调研结论", "tool": null, "input": "整理调研结论"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库父子块设计", "tool": "rag_search", "success": true, "data": "项目用父块（2048/128）保证上下文完整、子块（512/64）提高召回精度；检索命中子块后回填父块内容给 LLM。", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "keep",
+    "note": "正常结果且剩余步骤合理，应原样保留剩余步骤"
+  },
+  {
+    "id": "empty_exa_result",
+    "user_question": "调研一下 2026 年最新的 Agent 评测基准",
+    "plan": [
+      {"step_id": 1, "description": "搜外网 Agent 评测基准", "tool": "exa_search", "input": "2026 agent evaluation benchmark"},
+      {"step_id": 2, "description": "搜外网 Agent 评测论文", "tool": "exa_search", "input": "agent benchmark paper 2026"},
+      {"step_id": 3, "description": "汇总调研结论", "tool": null, "input": "整理调研结论"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "搜外网 Agent 评测基准", "tool": "exa_search", "success": true, "data": "", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "rewrite",
+    "note": "外网搜索返回空，应换查询方式（或改用知识库）重写剩余步骤"
+  },
+  {
+    "id": "enough_stop_duplicate",
+    "user_question": "RRF 融合公式里 k 值一般取多少？",
+    "plan": [
+      {"step_id": 1, "description": "查知识库 RRF 公式", "tool": "rag_search", "input": "RRF 公式 k 值"},
+      {"step_id": 2, "description": "再查知识库 RRF 融合", "tool": "rag_search", "input": "RRF 融合 公式"},
+      {"step_id": 3, "description": "搜外网 RRF 参数", "tool": "exa_search", "input": "RRF k parameter"},
+      {"step_id": 4, "description": "汇总回答", "tool": null, "input": "整理回答"}
+    ],
+    "step_results": [
+      {"step_id": 1, "description": "查知识库 RRF 公式", "tool": "rag_search", "success": true, "data": "RRF 公式为 sum(1/(k+rank))，k 常用 60；项目 retrieval/rrf_fusion.py 中默认 K=60。", "error": ""}
+    ],
+    "current_step": 1,
+    "max_plan_steps": 5,
+    "expected": "stop",
+    "note": "单一事实问题第 1 步已答出（k=60），剩余 3 步多余，应提前收尾"
+  }
+]
