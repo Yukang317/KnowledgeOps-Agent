@@ -115,6 +115,7 @@ def run_case(case: dict) -> dict:
     judgement, judge_note = judge(case["expected"], action, plan, current_step, plan_after)
     return {
         "id": case["id"],
+        "name_cn": case.get("name_cn", ""),
         "expected": case["expected"],
         "note": case.get("note", ""),
         "rule": {"route": rule_route, "stop_reason": rule_reason},
@@ -148,7 +149,7 @@ def main() -> int:
     for case in cases:
         rec = run_case(case)
         records.append(rec)
-        print(f"\n[{rec['judgement'].upper()}] {rec['id']}  (expected={rec['expected']})")
+        print(f"\n[{rec['judgement'].upper()}] {rec['name_cn'] or rec['id']}  (id={rec['id']}, 期望={rec['expected']})")
         print(f"      action={rec['llm']['action']} stop_reason={rec['llm']['stop_reason'] or '-'} "
               f"plan={len(rec['llm']['plan_after'])}步 耗时={rec['llm']['latency_ms']}ms "
               f"成本={rec['llm']['cost_yuan']:.6f}元")

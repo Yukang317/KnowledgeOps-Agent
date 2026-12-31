@@ -38,7 +38,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "rewrite",
-    "note": "知识库检索为空，剩余的外网搜索应换更具体的关键词（如 PostgresSaver / 检查点恢复）再继续"
+    "note": "知识库检索为空，剩余的外网搜索应换更具体的关键词（如 PostgresSaver / 检查点恢复）再继续",
+    "name_cn": "知识库检索为空 → 应改写剩余步骤 (rewrite)"
   },
   {
     "id": "sufficient_info_keep",
@@ -79,7 +80,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "keep",
-    "note": "结果相关且剩余步骤（外网论文 + 汇总）合理，不应大改"
+    "note": "结果相关且剩余步骤（外网论文 + 汇总）合理，不应大改",
+    "name_cn": "信息够且剩余步骤合理 → 应保持原计划 (keep)"
   },
   {
     "id": "enough_stop",
@@ -127,7 +129,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "stop",
-    "note": "用户只问「是什么、简单介绍」，第 1 步已经答完，剩余 3 步多余 → 应 action=stop 提前收尾"
+    "note": "用户只问「是什么、简单介绍」，第 1 步已经答完，剩余 3 步多余 → 应 action=stop 提前收尾",
+    "name_cn": "简单问题第1步已答够 → 应提前收尾 (stop)"
   },
   {
     "id": "redundant_skip",
@@ -175,7 +178,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "skip",
-    "note": "第 2 步与第 1 步重复查同一个知识库且已返回结果，应跳过重复步骤（新 plan 剩余步数减少）"
+    "note": "第 2 步与第 1 步重复查同一个知识库且已返回结果，应跳过重复步骤（新 plan 剩余步数减少）",
+    "name_cn": "剩余步骤有重复检索 → 应跳过/提前收尾 (skip)"
   },
   {
     "id": "no_summary_step_keep",
@@ -209,7 +213,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "keep",
-    "note": "原 plan 剩余只有检索步骤、没有 tool=null 的汇总步骤；但结果正常且 task_aggregate 会在 completed 后统一汇总，因此按“结果正常不改写”的规则应保持原计划"
+    "note": "原 plan 剩余只有检索步骤、没有 tool=null 的汇总步骤；但结果正常且 task_aggregate 会在 completed 后统一汇总，因此按“结果正常不改写”的规则应保持原计划",
+    "name_cn": "原plan缺汇总步骤（aggregate会兜底）→ 应保持原计划 (keep)"
   },
   {
     "id": "normal_proceed",
@@ -250,7 +255,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "keep",
-    "note": "正常结果且剩余步骤合理，应原样保留剩余步骤"
+    "note": "正常结果且剩余步骤合理，应原样保留剩余步骤",
+    "name_cn": "正常调研（本项目+外网对比）→ 应保持原计划 (keep)"
   },
   {
     "id": "empty_exa_result",
@@ -291,7 +297,8 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "rewrite",
-    "note": "外网搜索返回空，应换查询方式（或改用知识库）重写剩余步骤"
+    "note": "外网搜索返回空，应换查询方式（或改用知识库）重写剩余步骤",
+    "name_cn": "外网搜索返回空 → 应改写剩余步骤 (rewrite)"
   },
   {
     "id": "enough_stop_duplicate",
@@ -339,6 +346,7 @@
     "current_step": 1,
     "max_plan_steps": 5,
     "expected": "stop",
-    "note": "单一事实问题第 1 步已答出（k=60），剩余 3 步多余，应提前收尾"
+    "note": "单一事实问题第 1 步已答出（k=60），剩余 3 步多余，应提前收尾",
+    "name_cn": "单一事实问题第1步已答出 → 应提前收尾 (stop)"
   }
 ]
