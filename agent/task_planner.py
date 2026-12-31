@@ -43,6 +43,7 @@ PLANNER_PROMPT = """你是一位**任务规划师**（Task Planner）——擅�
 3. 检索类步骤：tool 选 rag_search（个人知识库）/ exa_search（外网语义）/ tavily_search（实时事实）
 4. 最后一步通常是 tool=null 的「汇总/交付」步骤，input 说明汇总要求
 5. 总步骤数不超过 {max_steps} 步
+6. 每步必须写 purpose（15~30 字）：这一步要拿到什么信息、为什么需要它（如「查本项目自己的设计」/「搜外网行业做法做对比」）。后续重规划会用它判断这一步是否仍必要
 
 ## 输出格式（严格 JSON，不要其他文字）
 {{
@@ -50,6 +51,7 @@ PLANNER_PROMPT = """你是一位**任务规划师**（Task Planner）——擅�
         {{
         "step_id": 1,
         "description": "步骤简述",
+        "purpose": "这一步要拿到什么、为什么需要",
         "tool": "rag_search 或 exa_search 或 tavily_search 或 null",
         "input": "传给该步骤的查询/指令文本"
         }}
@@ -83,6 +85,9 @@ def _normalize_step(raw_step: Any, fallback_index: int) -> dict | None:
     if not description and not step_input:
         return None
     
+    # 2.5 purpose：这一步的目的（给之后 replan 理解计划用）；LLM 没给就补空串（兼容旧输出）
+    purpose = str(raw_step.get("purpose", "")).strip()
+
     # 3. tool 可能是 null / "null" / 空字符串 → 统一成 None
     tool_raw = raw_step.get("tool")
     if tool_raw is None or str(tool_raw).strip().lower() in ("", "null", "none"):
@@ -101,6 +106,7 @@ def _normalize_step(raw_step: Any, fallback_index: int) -> dict | None:
     return {
         "step_id": step_id,
         "description": description or step_input[:40],      # 给人看的步骤简述
+        "purpose": purpose,                                 # 这一步要拿到什么/为什么需要
         "tool": tool_name,
         "input": step_input or description,                 # 传给工具的查询参数
     }
@@ -283,4 +289,6 @@ def task_planner(state: MainState, config: RunnableConfig | None = None) -> dict
         StateField.PLAN: plan,
         StateField.CURRENT_STEP: 0,
         StateField.STEP_RESULTS: [],
+        # 同一 session 走 PG 检查点会带入上一轮的停止原因，每轮必须清空（否则路由键误判）
+        StateField.PLAN_STOP_REASON: "",
     }

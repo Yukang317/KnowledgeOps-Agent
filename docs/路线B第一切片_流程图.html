@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>路线B第一切片 · 流程图</title>
+<style>
+body{background:#0f1420;color:#e6edf7;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;margin:0;padding:32px 48px;}
+h1{font-size:22px;border-bottom:1px solid #2a3550;padding-bottom:12px;}
+h2{font-size:16px;color:#8fb4ff;margin-top:36px;}
+.mermaid{background:#fff;border-radius:10px;padding:20px;display:flex;justify-content:center;overflow-x:auto;}
+.muted{color:#8a93a6;font-size:13px;margin-bottom:18px;}
+</style></head>
+<body>
+<h1>路线 B 第一切片 · LLM 动态重规划 · 流程图与函数调用图</h1>
+<p class="muted">对应规格：docs/路线B第一切片_LLM动态重规划_规格.md（需要联网加载 Mermaid 脚本）</p>
+<h2>图 1</h2>
+<pre class="mermaid">
+flowchart TD
+    START([START]) --&gt; LC[load_context] --&gt; IR[intent_route]
+    IR --&gt;|intent=task| TP[&quot;task_planner&lt;br/&gt;生成 plan&lt;br/&gt;重置 plan_stop_reason ＝ &#x27;&#x27;&quot;]
+    TP --&gt; SE[&quot;task_step_executor&lt;br/&gt;取 plan[current_step]&lt;br/&gt;BOUND 检查 → 调工具 → 追加 step_results&lt;br/&gt;current_step += 1&quot;]
+    SE --&gt; RP[&quot;task_replan 节点&lt;br/&gt;① 规则短路&lt;br/&gt;② 未短路 → 调 1 次 LLM 重规划&quot;]
+    RP --&gt;|&quot;写 plan_stop_reason&lt;br/&gt;或写新 plan&quot;| RK{&quot;get_replan_route_key(state)&lt;br/&gt;纯函数 · 不调 LLM&quot;}
+    RK --&gt;|continue| SE
+    RK --&gt;|aggregate| AG[&quot;task_aggregate&lt;br/&gt;按位置 zip(plan, step_results) 汇总&quot;] --&gt; MU[memory_update] --&gt; END([END])
+
+</pre>
+<h2>图 2</h2>
+<pre class="mermaid">
+flowchart TD
+    A([进入 task_replan]) --&gt; B{规则 1&lt;br/&gt;plan 为空 或&lt;br/&gt;current_step &gt;= len(plan)?}
+    B --&gt;|是| B1[&quot;返回 {plan_stop_reason: &#x27;completed&#x27;}&lt;br/&gt;不调 LLM&quot;]
+    B --&gt;|否| C{规则 2&lt;br/&gt;current_step &gt;= max_plan_steps?}
+    C --&gt;|是| C1[&quot;返回 {plan_stop_reason: &#x27;max_steps&#x27;}&lt;br/&gt;不调 LLM&quot;]
+    C --&gt;|否| D{规则 3&lt;br/&gt;最近一步 success == False?}
+    D --&gt;|是| D1[&quot;返回 {plan_stop_reason: &#x27;step_failed&#x27;}&lt;br/&gt;不调 LLM&quot;]
+    D --&gt;|否| E[&quot;调 LLM 1 次&lt;br/&gt;invoke_llm(messages, node_name=&#x27;task_replan&#x27;)&lt;br/&gt;输入：问题 + 当前 plan + 截断后的 step_results&lt;br/&gt;+ 剩余预算 max_steps - current_step&quot;]
+    E --&gt; F{调用异常 /&lt;br/&gt;JSON 解析失败?}
+    F --&gt;|是| R1[&quot;回退：返回 {}&lt;br/&gt;旧 plan 原样继续&quot;]
+    F --&gt;|否| G{&quot;action == &#x27;stop&#x27;?&quot;}
+    G --&gt;|是| S1[&quot;返回 {plan_stop_reason: &#x27;replan_stop&#x27;}&lt;br/&gt;路由键 → aggregate&quot;]
+    G --&gt;|否| H{&quot;action == &#x27;continue&#x27; 且&lt;br/&gt;1 ≤ len(remaining) ≤ min(5, max_steps-current_step)&lt;br/&gt;且每个 tool ∈ 注册表 或 null?&quot;}
+    H --&gt;|否| R1
+    H --&gt;|是| S2{&quot;_has_rewrite_signal：&lt;br/&gt;上一步结果为空/很短（&lt;50 字）?&quot;}
+    S2 --&gt;|是| J[&quot;新 plan = plan[:current_step] + remaining&lt;br/&gt;step_id 重编号 1..N&lt;br/&gt;返回 {plan: new_plan}&lt;br/&gt;路由键 → continue&quot;]
+    S2 --&gt;|否（结果正常）| R1
+
+</pre>
+<h2>图 3</h2>
+<pre class="mermaid">
+flowchart LR
+    subgraph MAIN[&quot;agent/main_graph.py（不改结构）&quot;]
+        TP[task_planner]
+        ET[&quot;add_edge&lt;br/&gt;task_step_executor → task_replan&quot;]
+        AC[&quot;add_conditional_edges&lt;br/&gt;get_replan_route_key&quot;]
+    end
+    subgraph REPLAN[&quot;agent/task_replan.py（主要改动）&quot;]
+        TR[&quot;task_replan(state, config)&quot;]
+        ER[&quot;_evaluate_rules(state)&lt;br/&gt;纯规则：completed/max_steps/step_failed/continue&quot;]
+        LR[&quot;_llm_replan(state, model)&lt;br/&gt;组装 prompt → 调 LLM → 解析&quot;]
+        BM[&quot;build_replan_messages(...)&lt;br/&gt;拼 System/Human 消息&quot;]
+        PR[&quot;_parse_replan_json(raw, plan, current_step, max_steps)&lt;br/&gt;清洗 + 校验 + 重编号&quot;]
+        HS[&quot;_has_rewrite_signal(state)&lt;br/&gt;结果正常→忽略改写&lt;br/&gt;空/很短(&lt;50字)→接受改写&quot;]
+        RK[&quot;get_replan_route_key(state)&lt;br/&gt;读 plan_stop_reason&lt;br/&gt;否则调 _evaluate_rules&quot;]
+        TR --&gt; ER
+        TR --&gt; LR --&gt; BM
+        TR --&gt; HS
+        LR --&gt; PR
+        RK --&gt; ER
+    end
+    subgraph DEP[&quot;依赖（复用，不改）&quot;]
+        NS[&quot;task_planner._normalize_step&lt;br/&gt;单步 dict 清洗&quot;]
+        LT[&quot;tools.registry.list_tools&lt;br/&gt;可用工具白名单&quot;]
+        IL[&quot;llm_setting.invoke_llm&lt;br/&gt;重试+超时+记账&quot;]
+        GL[&quot;llm_setting.get_llm&quot;]
+        TZ[&quot;trace.trace_plan_replanned&lt;br/&gt;新增事件&quot;]
+    end
+    PR --&gt; NS
+    PR --&gt; LT
+    LR --&gt; GL
+    LR --&gt; IL
+    TR --&gt; TZ
+    TP --&gt;|&quot;新增返回字段&lt;br/&gt;plan_stop_reason: &#x27;&#x27;&quot;| TR
+    ET --&gt; TR
+    TR -.-&gt;|&quot;写 state: plan / plan_stop_reason&quot;| AC
+    AC --&gt; RK
+
+</pre>
+<h2>图 4</h2>
+<pre class="mermaid">
+sequenceDiagram
+    participant G as LangGraph 主图
+    participant TP as task_planner
+    participant SE as task_step_executor
+    participant RP as task_replan
+    participant LLM as DeepSeek (invoke_llm)
+    participant RK as get_replan_route_key
+    participant AG as task_aggregate
+
+    G-&gt;&gt;TP: state（user_question 等）
+    TP--&gt;&gt;G: plan=[步骤1,步骤2,步骤3], current_step=0, step_results=[], plan_stop_reason=&quot;&quot;
+    G-&gt;&gt;SE: 执行 plan[0]（过 BOUND，调工具）
+    SE--&gt;&gt;G: step_results=[r1], current_step=1
+    G-&gt;&gt;RP: 进入 task_replan
+    RP-&gt;&gt;RP: _evaluate_rules → continue（3 条规则都没命中）
+    RP-&gt;&gt;LLM: build_replan_messages → invoke_llm（1 次）
+    LLM--&gt;&gt;RP: {&quot;action&quot;:&quot;continue&quot;,&quot;remaining_steps&quot;:[新步骤A,新步骤B],&quot;reason&quot;:&quot;...&quot;}
+    RP-&gt;&gt;RP: _parse_replan_json 校验通过，重编号
+    RP--&gt;&gt;G: plan=[步骤1, 新步骤A, 新步骤B], current_step=1
+    G-&gt;&gt;RK: get_replan_route_key(state)
+    RK--&gt;&gt;G: &quot;continue&quot;（纯读 state，不再调 LLM）
+    G-&gt;&gt;SE: 执行 plan[1] = 新步骤A ...
+    Note over G,AG: 循环直到规则命中或 LLM 返回 stop → plan_stop_reason 写入 → aggregate
+    G-&gt;&gt;AG: 汇总（plan 与 step_results 仍按位置一一对应：前缀冻结保证）
+
+</pre>
+<h2>图 5</h2>
+<pre class="mermaid">
+flowchart LR
+    X[LLM 原始文本] --&gt; P1{是合法 JSON 且&lt;br/&gt;是 dict?}
+    P1 --&gt;|否| FB[返回 None → 回退旧 plan]
+    P1 --&gt;|是| P2{action == &#x27;stop&#x27;?}
+    P2 --&gt;|是| ST[返回 stop → replan_stop]
+    P2 --&gt;|否| P3{&quot;action == &#x27;continue&#x27; 且&lt;br/&gt;remaining_steps 是 list 且非空?&quot;}
+    P3 --&gt;|否| FB
+    P3 --&gt;|是| P4{&quot;条数 ≤ min(5, max_steps - current_step)?&quot;}
+    P4 --&gt;|否| FB
+    P4 --&gt;|是| P5{&quot;每项 _normalize_step 后非空且&lt;br/&gt;tool ∈ list_tools() 或 null?&quot;}
+    P5 --&gt;|否| FB
+    P5 --&gt;|是| OK[&quot;重编号 1..N&lt;br/&gt;拼接 plan[:current_step] + remaining&quot;]
+
+</pre>
+<h2>图 6</h2>
+<pre class="mermaid">
+flowchart TD
+    K([进入 get_replan_route_key]) --&gt; K1{&quot;state.plan_stop_reason == &#x27;replan_stop&#x27;?&quot;}
+    K1 --&gt;|是| AGG[&quot;返回 &#x27;aggregate&#x27;&quot;]
+    K1 --&gt;|否| K2[&quot;调用 _evaluate_rules(state)&quot;]
+    K2 --&gt; K3{&quot;规则结果?&quot;}
+    K3 --&gt;|aggregate| AGG
+    K3 --&gt;|continue| CON[&quot;返回 &#x27;continue&#x27;&quot;]
+
+</pre>
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+mermaid.initialize({startOnLoad:true, theme:'default', flowchart:{curve:'basis'}, securityLevel:'loose'});
+</script>
+</body></html>

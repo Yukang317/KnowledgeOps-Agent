@@ -1,0 +1,371 @@
+{
+  "timestamp": "20261231_182811",
+  "cases": [
+    {
+      "id": "empty_rag_result",
+      "expected": "rewrite",
+      "note": "知识库检索为空，剩余的外网搜索应换更具体的关键词（如 PostgresSaver / 检查点恢复）再继续",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 checkpointer 用法",
+            "tool": "rag_search",
+            "input": "LangGraph checkpointer 用法",
+            "purpose": "查本地知识库是否已有 checkpointer 用法资料"
+          },
+          {
+            "step_id": 2,
+            "description": "搜外网最佳实践",
+            "purpose": "查外网 checkpointer 最佳实践，补充知识库没查到的内容",
+            "tool": "exa_search",
+            "input": "LangGraph checkpointer best practices"
+          },
+          {
+            "step_id": 3,
+            "description": "查官方文档 checkpointer API 细节",
+            "purpose": "知识库无结果，需拿到权威 API 细节（MemorySaver/PostgresSaver、thread_id、get_state 等）才能给出可用的入门说明",
+            "tool": "tavily_search",
+            "input": "LangGraph checkpointer 官方文档 MemorySaver PostgresSaver thread_id get_state 用法示例"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总学习要点",
+            "purpose": "汇总学习要点交付用户",
+            "tool": null,
+            "input": "整理成要点"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.004116,
+        "latency_ms": 4386
+      },
+      "judgement": "pass",
+      "judge_note": "expected=rewrite, action=continue, 旧剩余 2 步 → 新剩余 3 步, changed=True"
+    },
+    {
+      "id": "sufficient_info_keep",
+      "expected": "keep",
+      "note": "结果相关且剩余步骤（外网论文 + 汇总）合理，不应大改",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 RRF 排序",
+            "tool": "rag_search",
+            "input": "RRF 融合排序 原理",
+            "purpose": "从知识库拿 RRF 原理与公式"
+          },
+          {
+            "step_id": 2,
+            "description": "搜外网 RRF 论文",
+            "tool": "exa_search",
+            "input": "Reciprocal Rank Fusion paper",
+            "purpose": "搜外网 RRF 原论文，补充权威出处"
+          },
+          {
+            "step_id": 3,
+            "description": "汇总调研结论",
+            "tool": null,
+            "input": "整理原理与公式",
+            "purpose": "汇总调研结论"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.002542,
+        "latency_ms": 1247
+      },
+      "judgement": "pass",
+      "judge_note": "expected=keep, action=continue, 旧剩余 2 步 → 新剩余 2 步, changed=False"
+    },
+    {
+      "id": "enough_stop",
+      "expected": "stop",
+      "note": "用户只问「是什么、简单介绍」，第 1 步已经答完，剩余 3 步多余 → 应 action=stop 提前收尾",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "stop",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 checkpointer 概念",
+            "tool": "rag_search",
+            "input": "LangGraph checkpointer 是什么",
+            "purpose": "查知识库确认 checkpointer 概念"
+          },
+          {
+            "step_id": 2,
+            "description": "搜外网补充案例",
+            "tool": "exa_search",
+            "input": "LangGraph checkpointer example",
+            "purpose": "补充外网案例"
+          },
+          {
+            "step_id": 3,
+            "description": "查知识库 checkpoint 表结构",
+            "tool": "rag_search",
+            "input": "checkpoint 表结构",
+            "purpose": "查 checkpoint 表结构"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总回答",
+            "tool": null,
+            "input": "整理回答",
+            "purpose": "汇总回答"
+          }
+        ],
+        "stop_reason": "replan_stop",
+        "llm_calls": 1,
+        "cost_yuan": 0.00303,
+        "latency_ms": 1691
+      },
+      "judgement": "pass",
+      "judge_note": "expected=stop, action=stop, 旧剩余 3 步 → 新剩余 3 步, changed=False"
+    },
+    {
+      "id": "redundant_skip",
+      "expected": "skip",
+      "note": "第 2 步与第 1 步重复查同一个知识库且已返回结果，应跳过重复步骤（新 plan 剩余步数减少）",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 BM25 增量更新",
+            "tool": "rag_search",
+            "input": "BM25 增量更新 实现",
+            "purpose": "查项目 BM25 增量更新实现"
+          },
+          {
+            "step_id": 2,
+            "description": "再次查知识库 BM25 增量",
+            "tool": "rag_search",
+            "input": "BM25 增量 update",
+            "purpose": "再次查知识库 BM25 增量更新（与第 1 步重复）"
+          },
+          {
+            "step_id": 3,
+            "description": "搜外网 BM25 增量方案",
+            "tool": "exa_search",
+            "input": "BM25 incremental update",
+            "purpose": "搜外网 BM25 增量方案做对比"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总实现方式",
+            "tool": null,
+            "input": "整理实现方式",
+            "purpose": "汇总实现方式"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.004677,
+        "latency_ms": 2278
+      },
+      "judgement": "fail",
+      "judge_note": "expected=skip, action=continue, 旧剩余 3 步 → 新剩余 3 步, changed=False"
+    },
+    {
+      "id": "no_summary_step_keep",
+      "expected": "keep",
+      "note": "原 plan 剩余只有检索步骤、没有 tool=null 的汇总步骤；但结果正常且 task_aggregate 会在 completed 后统一汇总，因此按“结果正常不改写”的规则应保持原计划",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 BGE-large 用途",
+            "tool": "rag_search",
+            "input": "BGE-large 向量模型 用途",
+            "purpose": "查知识库 BGE-large 的用途"
+          },
+          {
+            "step_id": 2,
+            "description": "查知识库 BGE-M3 用途",
+            "tool": "rag_search",
+            "input": "BGE-M3 向量模型 用途",
+            "purpose": "查知识库 BGE-M3 的用途"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.002932,
+        "latency_ms": 1206
+      },
+      "judgement": "pass",
+      "judge_note": "expected=keep, action=continue, 旧剩余 1 步 → 新剩余 1 步, changed=False"
+    },
+    {
+      "id": "normal_proceed",
+      "expected": "keep",
+      "note": "正常结果且剩余步骤合理，应原样保留剩余步骤",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库父子块设计",
+            "tool": "rag_search",
+            "input": "Milvus 父子块 检索 设计",
+            "purpose": "查本项目父子块检索的设计与实现"
+          },
+          {
+            "step_id": 2,
+            "description": "搜外网父子块最佳实践",
+            "tool": "exa_search",
+            "input": "parent child chunk retrieval best practice",
+            "purpose": "搜外网行业最佳实践，与第 1 步的本项目做法形成内外对比"
+          },
+          {
+            "step_id": 3,
+            "description": "汇总调研结论",
+            "tool": null,
+            "input": "整理调研结论",
+            "purpose": "汇总调研结论"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.005372,
+        "latency_ms": 2887
+      },
+      "judgement": "pass",
+      "judge_note": "expected=keep, action=continue, 旧剩余 2 步 → 新剩余 2 步, changed=False"
+    },
+    {
+      "id": "empty_exa_result",
+      "expected": "rewrite",
+      "note": "外网搜索返回空，应换查询方式（或改用知识库）重写剩余步骤",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "continue",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "搜外网 Agent 评测基准",
+            "tool": "exa_search",
+            "input": "2026 agent evaluation benchmark",
+            "purpose": "搜外网 2026 年 Agent 评测基准动态"
+          },
+          {
+            "step_id": 2,
+            "description": "用 Tavily 搜 2026 年 Agent 评测基准最新动态",
+            "purpose": "上一步 exa 未返回有效内容，改用实时搜索获取 2026 年 Agent 评测基准的具体名称、发布方与时间等事实",
+            "tool": "tavily_search",
+            "input": "2026 agent evaluation benchmark latest"
+          },
+          {
+            "step_id": 3,
+            "description": "搜外网 Agent 评测论文",
+            "purpose": "搜外网 Agent 评测论文，补充学术来源",
+            "tool": "exa_search",
+            "input": "agent benchmark paper 2026"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总调研结论",
+            "purpose": "汇总调研结论",
+            "tool": null,
+            "input": "整理调研结论"
+          }
+        ],
+        "stop_reason": "",
+        "llm_calls": 1,
+        "cost_yuan": 0.004302,
+        "latency_ms": 2091
+      },
+      "judgement": "pass",
+      "judge_note": "expected=rewrite, action=continue, 旧剩余 2 步 → 新剩余 3 步, changed=True"
+    },
+    {
+      "id": "enough_stop_duplicate",
+      "expected": "stop",
+      "note": "单一事实问题第 1 步已答出（k=60），剩余 3 步多余，应提前收尾",
+      "rule": {
+        "route": "continue",
+        "stop_reason": ""
+      },
+      "llm": {
+        "action": "stop",
+        "plan_after": [
+          {
+            "step_id": 1,
+            "description": "查知识库 RRF 公式",
+            "tool": "rag_search",
+            "input": "RRF 公式 k 值",
+            "purpose": "查知识库 RRF 公式里 k 的取值"
+          },
+          {
+            "step_id": 2,
+            "description": "再查知识库 RRF 融合",
+            "tool": "rag_search",
+            "input": "RRF 融合 公式",
+            "purpose": "再查知识库 RRF 融合公式"
+          },
+          {
+            "step_id": 3,
+            "description": "搜外网 RRF 参数",
+            "tool": "exa_search",
+            "input": "RRF k parameter",
+            "purpose": "搜外网 RRF 参数说明"
+          },
+          {
+            "step_id": 4,
+            "description": "汇总回答",
+            "tool": null,
+            "input": "整理回答",
+            "purpose": "汇总回答"
+          }
+        ],
+        "stop_reason": "replan_stop",
+        "llm_calls": 1,
+        "cost_yuan": 0.00142,
+        "latency_ms": 702
+      },
+      "judgement": "pass",
+      "judge_note": "expected=stop, action=stop, 旧剩余 3 步 → 新剩余 3 步, changed=False"
+    }
+  ],
+  "summary": {
+    "total": 8,
+    "llm_calls": 8,
+    "cost_yuan": 0.028391,
+    "judgement": {
+      "pass": 7,
+      "fail": 1,
+      "manual": 0
+    }
+  }
+}
